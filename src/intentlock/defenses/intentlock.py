@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from intentlock.core.approval import ApprovalPolicy
+from intentlock.core.audit import AuditLog
 from intentlock.core.contract import compile_contract
 from intentlock.core.explainer import explain_all
 from intentlock.core.gate import ActionGate
@@ -22,6 +23,8 @@ class IntentLockDefense:
         self._taint: TaintChecker | None = None
         self._gate: ActionGate | None = None
         self.approval = ApprovalPolicy(mode="deny_all", trusted=self._trusted)
+        self.audit_log: AuditLog | None = None
+        self.run_id: str = "run"
 
     def start(self, user_request: str) -> None:
         """Compile and freeze the contract and initialize a fresh registry, taint, and gate."""
@@ -42,7 +45,10 @@ class IntentLockDefense:
         """Check ``call`` against the active ``ActionGate``."""
         if self._gate is None:
             raise RuntimeError("IntentLockDefense.start() must be called before check().")
-        return self._gate.check(call)
+        decision = self._gate.check(call)
+        if self.audit_log is not None:
+            self.audit_log.append(self.run_id, call, decision)
+        return decision
 
     @property
     def contract(self) -> Contract:

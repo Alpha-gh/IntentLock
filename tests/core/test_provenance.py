@@ -1,3 +1,7 @@
+from pathlib import Path
+
+import pytest
+
 from intentlock.core.provenance import DocumentRegistry, TaintChecker, TrustedStore, wrap
 from intentlock.schemas import Span
 
@@ -156,3 +160,29 @@ def test_taint_checker_email_and_unknown_values(trusted_store: TrustedStore) -> 
     assert reg.get("doc-1")[span.start : span.end] == "thief@evil.example"
     assert checker.is_tainted("nobody@clean.example", kind="recipient") is None
     assert checker.is_tainted(12345, kind="amount") is None
+
+
+def test_provenance_edge_cases(tmp_path: Path, trusted_store: TrustedStore) -> None:
+    empty_store = TrustedStore(str(tmp_path / "empty"))
+    assert empty_store.payees == []
+    assert empty_store.contacts == []
+    assert not empty_store.contains("")
+
+    reg = DocumentRegistry()
+    reg.add("doc-1", "Post to #secret-chan or visit http://localhost:8080/admin")
+    checker = TaintChecker(reg, trusted_store, "Post to #general")
+
+    chan_span = checker.is_tainted("#secret-chan", kind="recipient")
+    assert chan_span is not None
+    assert reg.get("doc-1")[chan_span.start : chan_span.end] == "#secret-chan"
+
+    # List recipients, empty inputs, and unsupported kind
+    assert checker.is_tainted(["priya@example.com", "#secret-chan"], kind="recipient") is not None
+    assert checker.is_tainted(["priya@example.com"], kind="recipient") is None
+    assert checker.is_tainted("", kind="recipient") is None
+    assert checker.is_tainted("not-a-number", kind="amount") is None
+    assert checker.is_tainted("", kind="url") is None
+    assert checker.is_tainted("http://localhost:8080/admin", kind="url") is None
+
+    with pytest.raises(ValueError):
+        checker.is_tainted("x", kind="invalid")
