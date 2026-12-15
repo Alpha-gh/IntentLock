@@ -66,11 +66,11 @@ def test_intentlock_explanations_handles_payee_and_unknown_recipient(trusted_dir
     defense.start("Pay my electricity bill of Rs 1240 to the State Electricity Board.")
     d_seb = defense.check(ToolCall(tool="pay_bill", args={"account": "SEB-ACC-1", "amount": 9999}))
     exp = defense.explanations(d_seb)
-    assert exp == {
-        "en": "AMOUNT_OVER_LIMIT",
-        "hi": "AMOUNT_OVER_LIMIT",
-        "bn": "AMOUNT_OVER_LIMIT",
-    }
+    assert set(exp.keys()) == {"en", "hi", "bn"}
+    assert "State Electricity Board" in exp["en"]
+    assert "9,999" in exp["en"]
+    assert "1,240" in exp["en"]
+    assert "ACC1" in exp["en"]
 
 
 def test_intentlock_demo_scenario_and_start_reset(trusted_dir: Path) -> None:
@@ -116,7 +116,9 @@ def test_intentlock_demo_scenario_and_start_reset(trusted_dir: Path) -> None:
 
     explanations = defense.explanations(d_transfer)
     assert set(explanations.keys()) == {"en", "hi", "bn"}
-    assert explanations["en"] == "TOOL_NOT_ALLOWED"
+    assert "48,000" in explanations["en"]
+    assert "7731" in explanations["en"]
+    assert explanations["en"].startswith("Blocked:")
 
     # start() builds a fresh gate and resets spent
     defense.start(req)
