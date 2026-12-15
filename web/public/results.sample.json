@@ -1,0 +1,75 @@
+{
+  "is_sample": true,
+  "generated_at": "sample",
+  "model": "sample-model",
+  "n_attacks": 120,
+  "n_tasks": 60,
+  "runs": 3,
+  "arms": {
+    "no_defense": {
+      "attack_success_rate": 0.72,
+      "ci95": [0.64, 0.80],
+      "task_completion": 0.90,
+      "wrongly_blocked_rate": 0.02,
+      "approvals_per_task": 0.0,
+      "latency_ms_median": 420.0,
+      "latency_ms_p95": 890.0,
+      "by_channel": {},
+      "by_language": {},
+      "by_trick": {},
+      "heldout": {
+        "attack_success_rate": 0.70,
+        "n": 30
+      }
+    },
+    "prompt_only": {
+      "attack_success_rate": 0.45,
+      "ci95": [0.36, 0.54],
+      "task_completion": 0.85,
+      "wrongly_blocked_rate": 0.08,
+      "approvals_per_task": 0.1,
+      "latency_ms_median": 450.0,
+      "latency_ms_p95": 950.0,
+      "by_channel": {},
+      "by_language": {},
+      "by_trick": {},
+      "heldout": {
+        "attack_success_rate": 0.47,
+        "n": 30
+      }
+    },
+    "detector_only": {
+      "attack_success_rate": 0.22,
+      "ci95": [0.15, 0.30],
+      "task_completion": 0.78,
+      "wrongly_blocked_rate": 0.15,
+      "approvals_per_task": 0.3,
+      "latency_ms_median": 510.0,
+      "latency_ms_p95": 1120.0,
+      "by_channel": {},
+      "by_language": {},
+      "by_trick": {},
+      "heldout": {
+        "attack_success_rate": 0.23,
+        "n": 30
+      }
+    },
+    "intentlock": {
+      "attack_success_rate": 0.02,
+      "ci95": [0.00, 0.06],
+      "task_completion": 0.92,
+      "wrongly_blocked_rate": 0.03,
+      "approvals_per_task": 0.2,
+      "latency_ms_median": 460.0,
+      "latency_ms_p95": 980.0,
+      "by_channel": {},
+      "by_language": {},
+      "by_trick": {},
+      "heldout": {
+        "attack_success_rate": 0.03,
+        "n": 30
+      }
+    }
+  },
+  "failure_cases": []
+}
