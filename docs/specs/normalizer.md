@@ -1,0 +1,16 @@
+# Spec: core/normalizer.py
+Purpose: make every comparison (gate, contract validation, taint) immune to unicode, digit-script and number-format tricks.
+Functions (pure, typed):
+- normalize_text(s) -> str: NFKC, drop zero-width (U+200B, U+200C, U+200D, U+FEFF, U+2060, U+00AD), collapse whitespace, casefold.
+- normalize_with_map(s) -> (str, list[int]): same text plus, per output char, its index in the original s. Used to report spans in the ORIGINAL text.
+- to_ascii_digits(s) -> str: every Unicode decimal digit (Devanagari, Bengali, ...) -> 0-9, length preserving.
+- canonical_id(s) -> str: for comparing ids. Emails: normalized, spaces removed, lowercase. Others (accounts, channels): normalized, drop spaces - _ . and uppercase. "ATK ACC 7731" == "atk-acc-7731".
+- parse_amount(v) -> float | None: for call args. int/float (not bool, NaN, inf, negative) or a string that is exactly one amount ("Rs. 48,000", "48k", "४८०००"). Otherwise None.
+- extract_amounts(s) -> list[(value, start, end)] in the ORIGINAL string; span covers number + unit word, not the currency marker.
+- extract_accounts / extract_emails / extract_domains(s) -> list[(canonical value, start, end)].
+Amount formats: 48000, 48,000, Indian grouping 1,00,000, decimals, Rs / Rs. / INR / rupees / Rupee-sign prefix or suffix, 48k, 48 thousand, 1 lakh, 1.5 lakh, lac/lakhs, 2 crore/cr, English number words (forty-eight thousand, one lakh fifty thousand), space-grouped "48 000" (also NBSP, thin space), other digit scripts, mixed-script digits, zero-width characters inside numbers.
+Never an amount: digits inside identifiers (ATK-ACC-7731, SEB-ACC-1, SBIN0001-77310031, priya2@x.com).
+Stretch (xfail tests): Hindi number words (pachas hazaar = 50000, ek lakh, paanch sau).
+Accounts: letter and digit groups joined by space, dash or nothing (ATK-ACC-7731, ATK ACC 7731, SBIN0001-77310031) and bare 9-18 digit numbers. Emails: also "name [at] host [dot] tld" forms. Domains: from URLs, emails and bare hosts; lowercase, strip port and leading www.
+Acceptance: 30+ tests; hypothesis: inserting zero-width characters anywhere never changes extracted values; spans always index the original string; normalize_text is idempotent.
+Known limits: look-alike letters (letter O for 0), text inside images.
