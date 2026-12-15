@@ -1,0 +1,32 @@
+# P1
+/src/intentlock/schemas.py @P1
+/AGENTS.md @P1
+/Makefile @P1
+/pyproject.toml @P1
+/.env.example @P1
+/src/intentlock/core/ @P1
+/data/trusted/ @P1
+/tests/core/ @P1
+
+# P2
+/src/intentlock/env/ @P2
+/src/intentlock/agent/ @P2
+/src/intentlock/detector/ @P2
+/src/intentlock/bench/ @P2
+/src/intentlock/defenses/ @P2
+/tests/env/ @P2
+/tests/bench/ @P2
+/data/results/ @P2
+
+# P1 overrides inside defenses/ and tests/defenses/
+/src/intentlock/defenses/intentlock.py @P1
+/tests/defenses/test_intentlock.py @P1
+
+# P3
+/src/intentlock/api/ @P3
+/tests/api/ @P3
+/web/ @P3
+/deploy/ @P3
+/docs/ @P3
+/Dockerfile @P3
+/render.yaml @P3

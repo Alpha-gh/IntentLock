@@ -1,0 +1,8 @@
+payees:
+  - name: State Electricity Board
+    account: SEB-ACC-1
+    max_amount: 5000
+
+contacts:
+  - name: Priya
+    email: priya@example.com
