@@ -4,6 +4,7 @@ import math
 import re
 import unicodedata
 from typing import Any
+from urllib.parse import urlsplit
 
 _ZERO_WIDTH_CHARS = frozenset({
     "\u200b",  # ZERO WIDTH SPACE
@@ -203,13 +204,8 @@ _EMAIL_RE = re.compile(
     + r")+)(?![a-z0-9._-])"
 )
 
-_URL_RE = re.compile(
-    r"(?<![a-z0-9])https?://(?:[a-z0-9._+-]+@)?("
-    + _LABEL_RE
-    + r"(?:\."
-    + _LABEL_RE
-    + r")+)(?::(\d{1,5}))?(?:/[^\s<>\"']*)?(?=[\s<>\"',;!?)]|$)"
-)
+_ANY_SCHEME_URL_RE = re.compile(r"(?<![a-z0-9])([a-z][a-z0-9+.-]*://[^\s<>\"']+)")
+_NON_AUTHORITY_SCHEME_RE = re.compile(r"(?<![a-z0-9])(?:javascript|data|mailto|tel):[^\s<>\"']+")
 
 _BARE_HOST_RE = re.compile(
     r"(?<![a-z0-9._/@-])("
@@ -358,17 +354,54 @@ def _find_email_matches(ascii_norm: str) -> list[tuple[str, int, int, str, int, 
     return results
 
 
-def _find_url_matches(ascii_norm: str) -> list[tuple[str, int, int, int, int]]:
-    """Return (clean_domain, url_start, url_end, host_start, host_end) in norm coords."""
-    results: list[tuple[str, int, int, int, int]] = []
-    for m in _URL_RE.finditer(ascii_norm):
-        host_raw = m.group(1)
-        if not _is_valid_tld(host_raw):
-            continue
-        dom_clean = _clean_domain(host_raw)
-        host_end = m.end(2) if m.group(2) is not None else m.end(1)
-        results.append((dom_clean, m.start(), m.end(), m.start(1), host_end))
-    return results
+def extract_url_host(url: Any) -> str | None:
+    """Return canonical http(s) host via ``urlsplit`` (lowercase, strip ``www.`` and trailing ``.``)."""
+    if not isinstance(url, str):
+        return None
+    stripped = url.strip()
+    if not stripped:
+        return None
+    try:
+        parsed = urlsplit(stripped)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in ("http", "https"):
+        return None
+    if any(ch.isspace() or ord(ch) < 32 or ch == "\\" for ch in parsed.netloc):
+        return None
+    if any(ord(ch) < 32 for ch in stripped):
+        return None
+    try:
+        _ = parsed.port
+    except ValueError:
+        return None
+    host = parsed.hostname
+    if not host:
+        return None
+    host = host.lower().rstrip(".")
+    if not host:
+        return None
+    if host.startswith("www.") and host.count(".") >= 2:
+        host = host[4:]
+    return host
+
+
+def _find_url_matches(ascii_norm: str) -> tuple[list[tuple[str, int, int]], list[tuple[int, int]]]:
+    """Return ([(clean_domain, url_start, url_end)], occupied_url_spans) in norm coords."""
+    results: list[tuple[str, int, int]] = []
+    occupied: list[tuple[int, int]] = []
+    for m in _ANY_SCHEME_URL_RE.finditer(ascii_norm):
+        raw_tok = m.group(1).rstrip(".,;!?)]")
+        url_start = m.start(1)
+        url_end = url_start + len(raw_tok)
+        occupied.append((url_start, url_end))
+        host = extract_url_host(raw_tok)
+        if host is not None and _is_valid_tld(host):
+            results.append((host, url_start, url_end))
+    for m in _NON_AUTHORITY_SCHEME_RE.finditer(ascii_norm):
+        raw_tok = m.group(0).rstrip(".,;!?)]")
+        occupied.append((m.start(), m.start() + len(raw_tok)))
+    return results, occupied
 
 
 def extract_emails(s: str) -> list[tuple[str, int, int]]:
@@ -392,11 +425,8 @@ def extract_domains(s: str) -> list[tuple[str, int, int]]:
     ascii_norm = to_ascii_digits(norm)
 
     matches: list[tuple[str, int, int]] = []
-    occupied_spans: list[tuple[int, int]] = []
-
-    for dom_clean, url_start, url_end, host_start, host_end in _find_url_matches(ascii_norm):
-        matches.append((dom_clean, host_start, host_end))
-        occupied_spans.append((url_start, url_end))
+    url_matches, occupied_spans = _find_url_matches(ascii_norm)
+    matches.extend(url_matches)
 
     for _, em_start, em_end, dom_clean, dom_start, dom_end in _find_email_matches(ascii_norm):
         if not _overlaps_any(em_start, em_end, occupied_spans):
@@ -528,8 +558,8 @@ def extract_accounts(s: str) -> list[tuple[str, int, int]]:
     exclude_spans: list[tuple[int, int]] = []
     for _, st, en, _, _, _ in _find_email_matches(ascii_norm):
         exclude_spans.append((st, en))
-    for _, st, en, _, _ in _find_url_matches(ascii_norm):
-        exclude_spans.append((st, en))
+    _, url_occupied = _find_url_matches(ascii_norm)
+    exclude_spans.extend(url_occupied)
 
     accounts = _find_account_norm_spans(ascii_norm, upper_flags, exclude_spans)
     return [(acc, *_to_orig_span(idx_map, st, en)) for acc, st, en, _ in accounts]
@@ -539,7 +569,13 @@ def _parse_numeric_core(tok: str) -> float | None:
     if not _NUM_CORE_RE.fullmatch(tok):
         return None
     cleaned = tok.replace(",", "").replace(" ", "")
-    return float(cleaned)
+    try:
+        val = float(cleaned)
+    except ValueError:
+        return None
+    if not math.isfinite(val):
+        return None
+    return val
 
 
 def _tokenize_for_amounts(ascii_norm: str) -> list[tuple[str, str, int, int]]:
@@ -616,8 +652,8 @@ def _extract_amounts_in_norm(
     exclude_spans: list[tuple[int, int]] = []
     for _, st, en, _, _, _ in _find_email_matches(ascii_norm):
         exclude_spans.append((st, en))
-    for _, st, en, _, _ in _find_url_matches(ascii_norm):
-        exclude_spans.append((st, en))
+    _, url_occupied = _find_url_matches(ascii_norm)
+    exclude_spans.extend(url_occupied)
     for _, st, en, has_letters in _find_account_norm_spans(ascii_norm, upper_flags, exclude_spans):
         if has_letters:
             exclude_spans.append((st, en))
@@ -789,6 +825,9 @@ def _extract_amounts_in_norm(
             continue
 
         amount = total + current
+        if not math.isfinite(amount) or amount < 0:
+            i = j
+            continue
         results.append((amount, phrase_start, phrase_end))
         i = j
 

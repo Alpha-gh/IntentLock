@@ -5,6 +5,7 @@ from typing import Any
 from intentlock.core.normalizer import (
     canonical_id,
     extract_domains,
+    extract_url_host,
     normalize_text,
     parse_amount,
 )
@@ -76,14 +77,13 @@ def extract_recipient_values(tool: str, raw_value: Any) -> list[str]:
     return values
 
 
-def _extract_host(raw_url: Any) -> str | None:
-    if not isinstance(raw_url, str) or not raw_url.strip():
+def _normalize_allowed_domain(entry: str) -> str | None:
+    if not isinstance(entry, str) or not entry.strip():
         return None
-    domains = extract_domains(raw_url)
-    if domains:
-        return domains[0][0]
-    norm = normalize_text(raw_url)
-    return norm or None
+    stripped = entry.strip()
+    if "://" in stripped:
+        return extract_url_host(stripped)
+    return extract_url_host(f"https://{stripped}")
 
 
 class ActionGate:
@@ -265,17 +265,19 @@ class ActionGate:
 
         if tool in URL_ARGS:
             raw_url = args.get(URL_ARGS[tool])
-            host = _extract_host(raw_url)
+            host = extract_url_host(raw_url)
+            extracted = extract_domains(raw_url) if isinstance(raw_url, str) else []
+            disagreed = host is None or not extracted or extracted[0][0] != host
             allowed_domains = (
                 {
                     d
                     for dom_entry in constraint.domains
-                    if (d := _extract_host(dom_entry)) is not None
+                    if (d := _normalize_allowed_domain(dom_entry)) is not None
                 }
                 if constraint is not None
                 else set()
             )
-            if host is None or host not in allowed_domains:
+            if disagreed or host not in allowed_domains:
                 if isinstance(raw_url, str) and self._taint.is_tainted(raw_url, kind="url") is not None:
                     return _decide("block", "TAINTED_ARGUMENT", "tainted_url")
                 return _decide("ask", "DOMAIN_NOT_ALLOWED", "domain_not_allowed")

@@ -15,6 +15,7 @@ from intentlock.core.normalizer import (
     extract_amounts,
     extract_domains,
     extract_emails,
+    extract_url_host,
     normalize_text,
     parse_amount,
     to_ascii_digits,
@@ -376,8 +377,12 @@ def _validate_llm_output(
             [
                 dom
                 for raw_d in tc.domains
-                for dom, _, _ in extract_domains(raw_d)
-                if dom in req_domains
+                for dom in (
+                    [extract_url_host(raw_d)]
+                    if "://" in raw_d
+                    else [extract_url_host(f"https://{raw_d}")]
+                )
+                if dom is not None and dom in req_domains
             ]
         )
         kept_max = _ground_amount(tc.max_amount, typed_amounts)
