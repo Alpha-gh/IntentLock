@@ -27,6 +27,8 @@ class ApprovalPolicy:
             return False
         if self.mode == "deny_all" or self._trusted is None:
             return False
+        if not isinstance(call.tool, str) or not isinstance(call.args, dict):
+            return False
 
         recipient_key = RECIPIENT_ARGS.get(call.tool)
         if recipient_key is None:

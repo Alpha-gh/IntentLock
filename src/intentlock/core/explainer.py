@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from typing import Any
 
 from intentlock.schemas import Decision
@@ -10,6 +11,22 @@ NEEDS_NATIVE_REVIEW = True
 
 _VALID_TAIL_RE = re.compile(r"^[A-Z0-9]{1,4}$")
 _SUPPORTED_LANGS = ("en", "hi", "bn")
+_PAYEE_ALLOWED_PUNCT = frozenset(" .,-&'()")
+_MAX_PAYEE_CHARS = 60
+
+
+def _sanitize_payee(payee: str | None) -> str | None:
+    if not isinstance(payee, str):
+        return None
+    cleaned_chars: list[str] = []
+    for ch in payee:
+        if unicodedata.category(ch).startswith("C"):
+            continue
+        if ch.isalnum() or ch in _PAYEE_ALLOWED_PUNCT:
+            cleaned_chars.append(ch)
+    collapsed = " ".join("".join(cleaned_chars).split())
+    trimmed = collapsed[:_MAX_PAYEE_CHARS].strip()
+    return trimmed or None
 
 
 def format_inr(x: float) -> str:
@@ -385,7 +402,7 @@ def explain(decision: Decision, lang: str = "en", *, payee: str | None = None) -
     spent = _safe_inr(detail.get("spent"))
     budget = _safe_inr(detail.get("budget"))
     tail, tail_present = _safe_tail(detail)
-    clean_payee = payee.strip() if isinstance(payee, str) and payee.strip() else None
+    clean_payee = _sanitize_payee(payee)
 
     variant_key = _select_variant(
         decision.reason_code,

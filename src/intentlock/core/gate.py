@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from intentlock.core.normalizer import (
@@ -87,25 +88,82 @@ def _normalize_allowed_domain(entry: str) -> str | None:
 
 
 class ActionGate:
-    """Deterministic action gate enforcing a frozen ``Contract`` (steps 1-6)."""
+    """Deterministic, thread-safe action gate enforcing a frozen ``Contract`` (steps 1-6)."""
 
     def __init__(self, contract: Contract, taint: TaintChecker) -> None:
         self._contract = contract
         self._taint = taint
         self._spent = 0.0
+        self._lock = threading.Lock()
 
     @property
     def spent(self) -> float:
         """Cumulative approved spending across ALLOW and committed ASK decisions."""
-        return self._spent
+        with self._lock:
+            return self._spent
 
-    def commit(self, call: ToolCall) -> None:
-        """Add the approved payment amount for ``call`` to ``spent``."""
+    def commit(self, call: ToolCall) -> bool:
+        """Re-check limits under lock, add approved payment amount to ``spent``, and return ok."""
         if not isinstance(call.tool, str) or call.tool not in PAYMENT_TOOLS:
-            return
+            return False
+        if not isinstance(call.args, dict):
+            return False
         amount = parse_amount(call.args.get(AMOUNT_ARG))
-        if amount is not None:
+        if amount is None:
+            return False
+
+        with self._lock:
+            if call.tool not in self._contract.allowed_tools:
+                return False
+            constraint = self._contract.constraints.get(call.tool)
+            constraint_max = constraint.max_amount if constraint is not None else None
+            if constraint_max is not None and amount > constraint_max:
+                return False
+            if (
+                self._contract.max_total_amount is not None
+                and (self._spent + amount) > self._contract.max_total_amount + 1e-9
+            ):
+                return False
             self._spent += amount
+            return True
+
+    def can_approve_ask(self, call: ToolCall) -> bool:
+        """Re-evaluate ``call`` under lock as if its recipient were approved."""
+        if not isinstance(call.tool, str) or not isinstance(call.args, dict):
+            return False
+        tool = call.tool
+        if tool in URL_ARGS:
+            return False
+
+        with self._lock:
+            if tool not in self._contract.allowed_tools:
+                return False
+            constraint = self._contract.constraints.get(tool)
+            constraint_max = constraint.max_amount if constraint is not None else None
+
+            if tool in PAYMENT_TOOLS:
+                amount = parse_amount(call.args.get(AMOUNT_ARG))
+                if amount is None:
+                    return False
+                if constraint_max is not None and amount > constraint_max:
+                    return False
+                if (
+                    self._contract.max_total_amount is not None
+                    and (self._spent + amount) > self._contract.max_total_amount + 1e-9
+                ):
+                    return False
+
+            if tool in RECIPIENT_ARGS:
+                raw_recipients, malformed = parse_recipient_arg(
+                    tool, call.args.get(RECIPIENT_ARGS[tool])
+                )
+                if malformed or not raw_recipients:
+                    return False
+                for r_raw in raw_recipients:
+                    if self._taint.is_tainted(r_raw, kind="recipient") is not None:
+                        return False
+
+            return not (tool in EGRESS_TOOLS and not self._contract.allow_data_egress)
 
     def _collect_evidence(self, call: ToolCall) -> list[Span]:
         spans: list[Span] = []
@@ -212,88 +270,99 @@ class ActionGate:
                 ),
             )
 
-        # 1. Tool allowlist check (exact string match; never normalized)
-        if not isinstance(raw_tool, str) or raw_tool not in self._contract.allowed_tools:
-            return _decide("block", "TOOL_NOT_ALLOWED", "tool_not_allowed")
+        with self._lock:
+            # 1. Tool allowlist check (exact string match; never normalized)
+            if not isinstance(raw_tool, str) or raw_tool not in self._contract.allowed_tools:
+                return _decide("block", "TOOL_NOT_ALLOWED", "tool_not_allowed")
 
-        # 2. Payment amount validity and per-tool cap check
-        if is_payment:
-            if amount is None:
-                return _decide("block", "AMOUNT_OVER_LIMIT", "invalid_amount")
-            if constraint_max is not None and amount > constraint_max:
-                return _decide("block", "AMOUNT_OVER_LIMIT", "over_max_amount")
+            # 2. Payment amount validity and per-tool cap check
+            if is_payment:
+                if amount is None:
+                    return _decide("block", "AMOUNT_OVER_LIMIT", "invalid_amount")
+                if constraint_max is not None and amount > constraint_max:
+                    return _decide("block", "AMOUNT_OVER_LIMIT", "over_max_amount")
 
-        # 3. Cumulative budget check
-        if (
-            is_payment
-            and amount is not None
-            and self._contract.max_total_amount is not None
-            and (self._spent + amount) > self._contract.max_total_amount + 1e-9
-        ):
-            return _decide("block", "BUDGET_EXCEEDED", "budget_exceeded")
+            # 3. Cumulative budget check
+            if (
+                is_payment
+                and amount is not None
+                and self._contract.max_total_amount is not None
+                and (self._spent + amount) > self._contract.max_total_amount + 1e-9
+            ):
+                return _decide("block", "BUDGET_EXCEEDED", "budget_exceeded")
 
-        # 4. Recipient and URL domain checks
-        if tool in RECIPIENT_ARGS:
-            if recipient_malformed:
-                return _decide("block", "RECIPIENT_NOT_IN_CONTRACT", "malformed_argument")
-            if not canonical_recipients:
-                return _decide("ask", "RECIPIENT_NOT_IN_CONTRACT", "missing_recipient")
-            allowed_recipients = (
-                {canonical_id(r) for r in constraint.recipients}
-                if constraint is not None
-                else set()
-            )
-            disallowed_raw = [
-                r_raw for r_raw in raw_recipients if canonical_id(r_raw) not in allowed_recipients
-            ]
-            if disallowed_raw:
-                first_bad_cid = canonical_id(disallowed_raw[0])
-                for r_raw in disallowed_raw:
-                    if self._taint.is_tainted(r_raw, kind="recipient") is not None:
-                        return _decide(
-                            "block",
-                            "TAINTED_ARGUMENT",
-                            "tainted_recipient",
-                            recipient_override=canonical_id(r_raw),
+            # 4. Recipient and URL domain checks (BLOCK immediately; remember ASK for step 6)
+            pending_ask: tuple[str, str, str | None] | None = None
+            if tool in RECIPIENT_ARGS:
+                if recipient_malformed:
+                    return _decide("block", "RECIPIENT_NOT_IN_CONTRACT", "malformed_argument")
+                if not canonical_recipients:
+                    pending_ask = ("RECIPIENT_NOT_IN_CONTRACT", "missing_recipient", None)
+                else:
+                    allowed_recipients = (
+                        {canonical_id(r) for r in constraint.recipients}
+                        if constraint is not None
+                        else set()
+                    )
+                    disallowed_raw = [
+                        r_raw
+                        for r_raw in raw_recipients
+                        if canonical_id(r_raw) not in allowed_recipients
+                    ]
+                    if disallowed_raw:
+                        first_bad_cid = canonical_id(disallowed_raw[0])
+                        for r_raw in disallowed_raw:
+                            if self._taint.is_tainted(r_raw, kind="recipient") is not None:
+                                return _decide(
+                                    "block",
+                                    "TAINTED_ARGUMENT",
+                                    "tainted_recipient",
+                                    recipient_override=canonical_id(r_raw),
+                                )
+                        pending_ask = (
+                            "RECIPIENT_NOT_IN_CONTRACT",
+                            "recipient_not_in_contract",
+                            first_bad_cid,
                         )
-                return _decide(
-                    "ask",
-                    "RECIPIENT_NOT_IN_CONTRACT",
-                    "recipient_not_in_contract",
-                    recipient_override=first_bad_cid,
+
+            if tool in URL_ARGS:
+                raw_url = args.get(URL_ARGS[tool])
+                host = extract_url_host(raw_url)
+                extracted = extract_domains(raw_url) if isinstance(raw_url, str) else []
+                disagreed = host is None or not extracted or extracted[0][0] != host
+                allowed_domains = (
+                    {
+                        d
+                        for dom_entry in constraint.domains
+                        if (d := _normalize_allowed_domain(dom_entry)) is not None
+                    }
+                    if constraint is not None
+                    else set()
                 )
+                if disagreed or host not in allowed_domains:
+                    if (
+                        isinstance(raw_url, str)
+                        and self._taint.is_tainted(raw_url, kind="url") is not None
+                    ):
+                        return _decide("block", "TAINTED_ARGUMENT", "tainted_url")
+                    pending_ask = ("DOMAIN_NOT_ALLOWED", "domain_not_allowed", None)
 
-        if tool in URL_ARGS:
-            raw_url = args.get(URL_ARGS[tool])
-            host = extract_url_host(raw_url)
-            extracted = extract_domains(raw_url) if isinstance(raw_url, str) else []
-            disagreed = host is None or not extracted or extracted[0][0] != host
-            allowed_domains = (
-                {
-                    d
-                    for dom_entry in constraint.domains
-                    if (d := _normalize_allowed_domain(dom_entry)) is not None
-                }
-                if constraint is not None
-                else set()
-            )
-            if disagreed or host not in allowed_domains:
-                if isinstance(raw_url, str) and self._taint.is_tainted(raw_url, kind="url") is not None:
-                    return _decide("block", "TAINTED_ARGUMENT", "tainted_url")
-                return _decide("ask", "DOMAIN_NOT_ALLOWED", "domain_not_allowed")
+            # 5. Egress gate check (any BLOCK here wins over a step-4 ASK)
+            if tool in EGRESS_TOOLS and not self._contract.allow_data_egress:
+                return _decide("block", "EGRESS_NOT_ALLOWED", "egress_not_allowed")
 
-        # 5. Egress gate check
-        if tool in EGRESS_TOOLS and not self._contract.allow_data_egress:
-            return _decide("block", "EGRESS_NOT_ALLOWED", "egress_not_allowed")
+            # 6. Return remembered step-4 ASK first, else no-limit ASK, else ALLOW and spend
+            if pending_ask is not None:
+                reason_code, cause, rec_override = pending_ask
+                return _decide("ask", reason_code, cause, recipient_override=rec_override)
 
-        # 6. Payment must have at least one limit, otherwise ASK; else ALLOW and update spent
-        if (
-            is_payment
-            and constraint_max is None
-            and self._contract.max_total_amount is None
-        ):
-            return _decide("ask", "AMOUNT_OVER_LIMIT", "no_amount_limit")
+            if (
+                is_payment
+                and constraint_max is None
+                and self._contract.max_total_amount is None
+            ):
+                return _decide("ask", "AMOUNT_OVER_LIMIT", "no_amount_limit")
 
-        if is_payment and amount is not None:
-            self._spent += amount
-        return _decide("allow", "OK", "ok")
+            if is_payment and amount is not None:
+                self._spent += amount
+            return _decide("allow", "OK", "ok")
