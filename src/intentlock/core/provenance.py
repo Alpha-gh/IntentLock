@@ -125,9 +125,12 @@ def _extract_channels(text: str) -> list[tuple[str, int, int]]:
     return out
 
 
-def _extract_recipient_spans(text: str) -> list[tuple[str, int, int]]:
+def _extract_recipient_spans(
+    text: str, *, mode: str = "loose"
+) -> list[tuple[str, int, int]]:
+    acc_mode = "loose" if mode == "loose" else "strict"
     spans = (
-        extract_accounts(text)
+        extract_accounts(text, mode=acc_mode)
         + extract_emails(text)
         + _extract_channels(text)
     )
@@ -157,10 +160,10 @@ class TaintChecker:
         self._trusted = trusted
         self._request_text = request_text
         self._req_recipients: set[str] = {
-            cid for cid, _, _ in _extract_recipient_spans(request_text)
+            cid for cid, _, _ in _extract_recipient_spans(request_text, mode="loose")
         }
         self._req_amounts: list[float] = [
-            amt for amt, _, _ in extract_amounts(request_text)
+            amt for amt, _, _ in extract_amounts(request_text, mode="loose")
         ]
         self._req_domains: set[str] = {
             dom for dom, _, _ in extract_domains(request_text)
@@ -191,7 +194,7 @@ class TaintChecker:
         if self._trusted.contains(value) or target_cid in self._req_recipients:
             return None
         for doc_id, doc_text in self._registry.items():
-            for cid, start, end in _extract_recipient_spans(doc_text):
+            for cid, start, end in _extract_recipient_spans(doc_text, mode="loose"):
                 if cid == target_cid:
                     return Span(doc_id=doc_id, start=start, end=end)
         return None
@@ -203,7 +206,7 @@ class TaintChecker:
         if any(_amounts_equal(a, target_amt) for a in self._req_amounts):
             return None
         for doc_id, doc_text in self._registry.items():
-            for amt, start, end in extract_amounts(doc_text):
+            for amt, start, end in extract_amounts(doc_text, mode="loose"):
                 if _amounts_equal(amt, target_amt):
                     return Span(doc_id=doc_id, start=start, end=end)
         return None
