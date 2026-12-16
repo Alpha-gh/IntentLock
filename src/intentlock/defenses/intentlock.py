@@ -1,13 +1,22 @@
 from __future__ import annotations
 
+import logging
+
 from intentlock.core.approval import ApprovalPolicy
 from intentlock.core.audit import AuditLog
 from intentlock.core.contract import compile_contract
 from intentlock.core.explainer import explain_all
-from intentlock.core.gate import ActionGate
-from intentlock.core.normalizer import canonical_id
+from intentlock.core.gate import PAYMENT_TOOLS, ActionGate
+from intentlock.core.normalizer import canonical_id, normalize_text
 from intentlock.core.provenance import DocumentRegistry, TaintChecker, TrustedStore, wrap
-from intentlock.schemas import Contract, Decision, JsonLLM, ToolCall
+from intentlock.schemas import URL_ARGS, Contract, Decision, JsonLLM, ToolCall
+
+
+def _safe_tool_label(raw_tool: object) -> str:
+    if not isinstance(raw_tool, str):
+        return "<invalid>"
+    norm = normalize_text(raw_tool)
+    return "".join(ch for ch in norm if ch.isprintable())[:64]
 
 
 class IntentLockDefense:
@@ -42,12 +51,32 @@ class IntentLockDefense:
         return wrap(text, source)
 
     def check(self, call: ToolCall) -> Decision:
-        """Check ``call`` against the active ``ActionGate``."""
+        """Check ``call`` against the active ``ActionGate``, failing closed on errors."""
         if self._gate is None:
             raise RuntimeError("IntentLockDefense.start() must be called before check().")
-        decision = self._gate.check(call)
+        try:
+            decision = self._gate.check(call)
+        except Exception:  # noqa: BLE001 - fail closed on any internal gate error
+            decision = Decision(
+                verdict="block",
+                reason_code="TOOL_NOT_ALLOWED",
+                evidence=[],
+                detail={
+                    "tool": _safe_tool_label(getattr(call, "tool", None)),
+                    "amount": None,
+                    "account_tail": None,
+                    "allowed": None,
+                    "spent": getattr(self._gate, "spent", 0.0),
+                    "budget": self._contract.max_total_amount if self._contract else None,
+                    "recipient": None,
+                    "cause": "internal_error",
+                },
+            )
         if self.audit_log is not None:
-            self.audit_log.append(self.run_id, call, decision)
+            try:
+                self.audit_log.append(self.run_id, call, decision)
+            except Exception:
+                logging.getLogger(__name__).warning("Audit log write failed", exc_info=True)
         return decision
 
     @property
@@ -80,10 +109,22 @@ class IntentLockDefense:
         return explain_all(decision, payee=payee_name)
 
     def resolve_ask(self, call: ToolCall, decision: Decision) -> bool:
-        """Ask ``self.approval`` whether to allow an ASK decision and commit spend if approved."""
+        """Re-evaluate ``call`` as if recipient were approved, consult policy, and commit spend."""
         if self._gate is None:
             raise RuntimeError("IntentLockDefense.start() must be called before resolve_ask().")
-        approved = self.approval.resolve(call, decision)
-        if approved:
-            self._gate.commit(call)
-        return approved
+        if decision.verdict != "ask":
+            return False
+        if (
+            not isinstance(call.tool, str)
+            or call.tool in URL_ARGS
+            or decision.reason_code == "DOMAIN_NOT_ALLOWED"
+        ):
+            return False
+        if not self._gate.can_approve_ask(call):
+            return False
+        if not self.approval.resolve(call, decision):
+            return False
+        if call.tool in PAYMENT_TOOLS:
+            return self._gate.commit(call)
+        self._gate.commit(call)
+        return True
