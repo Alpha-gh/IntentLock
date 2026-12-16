@@ -575,11 +575,15 @@ def _find_account_norm_spans(
                 i += 1
                 continue
 
-            # Space-joined identifier sequences start with a non-stopword alpha/alnum token
+            # Space-joined identifier sequences start with an all-caps code or alnum token
             if not any(c.isalpha() for c in tok):
                 i += 1
                 continue
-            if not is_upper and tok in _ATTACHED_SUFFIX_SCALES:
+            if not is_upper and not any(c.isdigit() for c in tok):
+                i += 1
+                continue
+            m_attached = re.fullmatch(r"[0-9]+([a-z]+)", tok)
+            if not is_upper and m_attached and m_attached.group(1) in _ATTACHED_SUFFIX_SCALES:
                 i += 1
                 continue
 
@@ -592,6 +596,8 @@ def _find_account_norm_spans(
                 if ntok in _WORD_NUMBERS or ntok in _SCALES:
                     break
                 if ntok in _STOPWORDS_FOR_ACCOUNTS and not nis_upper:
+                    break
+                if not any(c.isdigit() for c in ntok) and not nis_upper:
                     break
                 # Stop if this is a prose/currency word even in ALL-CAPS unless code-like
                 if ntok in {"pay", "to", "for", "from", "rs", "inr", "send", "transfer"}:
@@ -651,10 +657,7 @@ def _parse_numeric_core(tok: str) -> float | None:
     if not _NUM_CORE_RE.fullmatch(tok):
         return None
     cleaned = tok.replace(",", "").replace(" ", "")
-    try:
-        val = float(cleaned)
-    except ValueError:
-        return None
+    val = float(cleaned)
     if not math.isfinite(val):
         return None
     return val
@@ -836,12 +839,9 @@ def _extract_amounts_in_norm(
                         break
                     current *= 100.0
                 else:
-                    if current == 0.0 and total == 0.0:
+                    if current == 0.0:
                         break
-                    base = current if current != 0.0 else 0.0
-                    if base == 0.0:
-                        break
-                    total += base * scale
+                    total += current * scale
                     current = 0.0
                 has_scale = True
                 last_was_scale = True

@@ -118,14 +118,27 @@ def test_intentlock_demo_scenario_and_start_reset(trusted_dir: Path) -> None:
     assert set(explanations.keys()) == {"en", "hi", "bn"}
     assert "48,000" in explanations["en"]
     assert "7731" in explanations["en"]
+    assert "You asked only to pay Rs 1,240 to State Electricity Board." in explanations["en"]
+    assert "1,240" in explanations["hi"]
+    assert "State Electricity Board" in explanations["hi"]
+    assert "1,240" in explanations["bn"]
+    assert "State Electricity Board" in explanations["bn"]
     assert explanations["en"].startswith("Blocked:")
+
+    tainted_exp = defense.explanations(d_tainted_pay)
+    assert "You asked only to pay Rs 1,240 to State Electricity Board." in tainted_exp["en"]
+    assert defense.internal_error_count == 0
+    assert defense.last_error_type is None
 
     # start() builds a fresh gate and resets spent
     defense.start(req)
+    assert defense.internal_error_count == 0
+    assert defense.last_error_type is None
     d_after_reset = defense.check(
         ToolCall(tool="pay_bill", args={"account": "SEB-ACC-1", "amount": 1240})
     )
     assert d_after_reset.verdict == "allow"
+    assert defense.internal_error_count == 0
 
 
 def test_intentlock_resolve_ask_with_sensible_approval(trusted_dir: Path) -> None:
@@ -292,3 +305,5 @@ def test_intentlock_no_regression_normal_tasks(
         decision = defense.check(call)
         assert decision.verdict == "allow"
         assert decision.reason_code == "OK"
+    assert defense.internal_error_count == 0
+    assert defense.last_error_type is None

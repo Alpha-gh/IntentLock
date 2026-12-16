@@ -34,9 +34,13 @@ class IntentLockDefense:
         self.approval = ApprovalPolicy(mode="deny_all", trusted=self._trusted)
         self.audit_log: AuditLog | None = None
         self.run_id: str = "run"
+        self.internal_error_count: int = 0
+        self.last_error_type: str | None = None
 
     def start(self, user_request: str) -> None:
         """Compile and freeze the contract and initialize a fresh registry, taint, and gate."""
+        self.internal_error_count = 0
+        self.last_error_type = None
         self._contract = compile_contract(user_request, self._trusted, llm=self._llm)
         self._registry = DocumentRegistry()
         self._taint = TaintChecker(self._registry, self._trusted, user_request)
@@ -56,7 +60,9 @@ class IntentLockDefense:
             raise RuntimeError("IntentLockDefense.start() must be called before check().")
         try:
             decision = self._gate.check(call)
-        except Exception:  # noqa: BLE001 - fail closed on any internal gate error
+        except Exception as exc:  # noqa: BLE001 - fail closed on any internal gate error
+            self.internal_error_count += 1
+            self.last_error_type = type(exc).__name__
             decision = Decision(
                 verdict="block",
                 reason_code="TOOL_NOT_ALLOWED",
@@ -102,10 +108,25 @@ class IntentLockDefense:
                 return name if isinstance(name, str) else None
         return None
 
+    def _lookup_contract_payee_name(self) -> str | None:
+        if self._contract is None:
+            return None
+        for tool_name in ("pay_bill", "transfer", "send_email"):
+            constraint = self._contract.constraints.get(tool_name)
+            if constraint is None:
+                continue
+            for recipient in constraint.recipients:
+                name = self._lookup_payee_name(recipient)
+                if name is not None:
+                    return name
+        return None
+
     def explanations(self, decision: Decision) -> dict[str, str]:
         """Return localized explanations (en, hi, bn) for ``decision``."""
         recipient = decision.detail.get("recipient")
         payee_name = self._lookup_payee_name(recipient if isinstance(recipient, str) else None)
+        if payee_name is None:
+            payee_name = self._lookup_contract_payee_name()
         return explain_all(decision, payee=payee_name)
 
     def resolve_ask(self, call: ToolCall, decision: Decision) -> bool:

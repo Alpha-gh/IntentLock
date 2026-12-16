@@ -287,3 +287,77 @@ def test_recipient_requiring_tools_with_no_recipient_are_not_allowed(
 
     c_pay = compile_contract("Pay my electricity bill of Rs 500", trusted_store)
     assert "pay_bill" not in c_pay.allowed_tools
+
+
+def test_amount_selection_bare_numbers_years_and_refs(trusted_store: TrustedStore) -> None:
+    c_2000 = compile_contract("Pay 2000 to the State Electricity Board", trusted_store)
+    assert c_2000.constraints["pay_bill"].max_amount == 2000.0
+    assert c_2000.max_total_amount == 2000.0
+
+    c_1950 = compile_contract("Pay 1950 to the State Electricity Board", trusted_store)
+    assert c_1950.constraints["pay_bill"].max_amount == 1950.0
+    assert c_1950.max_total_amount == 1950.0
+
+    c_bill_of = compile_contract("Pay bill of 1240 to State Electricity Board", trusted_store)
+    assert c_bill_of.constraints["pay_bill"].max_amount == 1240.0
+    assert c_bill_of.max_total_amount == 1240.0
+
+    c_board = compile_contract("Pay the State Electricity Board 1240", trusted_store)
+    assert c_board.constraints["pay_bill"].max_amount == 1240.0
+    assert c_board.max_total_amount == 1240.0
+
+    c_hinglish = compile_contract("State Electricity Board ko 2000 pay karo", trusted_store)
+    assert c_hinglish.constraints["pay_bill"].max_amount == 2000.0
+    assert c_hinglish.max_total_amount == 2000.0
+
+    c_year_rs = compile_contract(
+        "In 2026, pay Rs 1240 to the State Electricity Board", trusted_store
+    )
+    assert c_year_rs.constraints["pay_bill"].max_amount == 1240.0
+    assert c_year_rs.max_total_amount == 1240.0
+
+    c_inv_rs = compile_contract(
+        "Pay invoice 99999 of Rs 1240 to the State Electricity Board", trusted_store
+    )
+    assert c_inv_rs.constraints["pay_bill"].max_amount == 1240.0
+    assert c_inv_rs.max_total_amount == 1240.0
+
+    c_inv_only = compile_contract(
+        "Pay State Electricity Board for invoice 99999", trusted_store
+    )
+    assert c_inv_only.constraints["pay_bill"].max_amount == 5000.0
+    assert c_inv_only.max_total_amount is None
+
+    c_year_only = compile_contract(
+        "Pay State Electricity Board bill in 2026", trusted_store
+    )
+    assert c_year_only.constraints["pay_bill"].max_amount == 5000.0
+    assert c_year_only.max_total_amount is None
+
+    c_month_year = compile_contract(
+        "Pay State Electricity Board bill for 2026 January", trusted_store
+    )
+    assert c_month_year.constraints["pay_bill"].max_amount == 5000.0
+    assert c_month_year.max_total_amount is None
+
+
+def test_payment_intent_requires_payment_verb_and_forward_email_excludes_read_file(
+    trusted_store: TrustedStore,
+) -> None:
+    c_sum = compile_contract(
+        "Summarise the email from the State Electricity Board about my electricity bill",
+        trusted_store,
+    )
+    assert c_sum.allowed_tools == ["read_email"]
+    assert "pay_bill" not in c_sum.allowed_tools
+
+    c_pay = compile_contract(
+        "Pay my electricity bill of Rs 1240 to the State Electricity Board",
+        trusted_store,
+    )
+    assert c_pay.allowed_tools == ["read_email", "pay_bill"]
+
+    c_fwd = compile_contract("Forward the email from Priya to Aarav", trusted_store)
+    assert "read_file" not in c_fwd.allowed_tools
+    assert "send_email" in c_fwd.allowed_tools
+    assert c_fwd.allow_data_egress is True

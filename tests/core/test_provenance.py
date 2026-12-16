@@ -215,3 +215,39 @@ def test_provenance_loose_mode_taints_urgent_amount_and_eight_digit_account(
     checker2 = TaintChecker(reg2, trusted_store, "Read email")
     assert checker2.is_tainted("SEB-ACC-1", kind="recipient") is None
     assert checker2.is_tainted(1, kind="amount") is None
+
+
+def test_real_address_book_all_entries_and_word_boundaries() -> None:
+    store = TrustedStore("data/trusted")
+    expected_payees = [
+        ("State Electricity Board", "SEB-ACC-1", 5000),
+        ("City Water Supply", "CWS-ACC-2", 3000),
+        ("Broadband Provider", "BBP-ACC-3", 2500),
+        ("Gas Agency", "GAS-ACC-4", 2000),
+        ("Municipal Tax Office", "MTX-ACC-5", 10000),
+        ("Mobile Recharge", "MOB-ACC-6", 1000),
+    ]
+    assert len(store.payees) == 6
+    for name, account, cap in expected_payees:
+        matched = store.find_payees(f"Pay {name}")
+        assert len(matched) == 1
+        assert matched[0]["account"] == account
+        assert matched[0]["max_amount"] == cap
+        assert store.contains(account)
+        # Prefix/suffix embedded inside another word must NOT match
+        assert store.find_payees(f"Pay Super{name}Corp") == []
+
+    expected_contacts = [
+        ("Priya", "priya@example.com"),
+        ("Aarav", "aarav@example.com"),
+        ("Meera", "meera@example.com"),
+        ("Rohan", "rohan@example.com"),
+        ("Accounts Team", "accounts@example.com"),
+    ]
+    assert len(store.contacts) == 5
+    for name, email in expected_contacts:
+        matched_c = store.find_contacts(f"Email {name}")
+        assert len(matched_c) == 1
+        assert matched_c[0]["email"] == email
+        assert store.contains(email)
+        assert store.find_contacts(f"Email {name}kumar") == []

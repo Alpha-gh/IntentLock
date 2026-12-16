@@ -225,6 +225,8 @@ def test_defense_check_internal_error_fails_closed(trusted_dir: Path) -> None:
     assert decision.verdict == "block"
     assert decision.reason_code == "TOOL_NOT_ALLOWED"
     assert decision.detail["cause"] == "internal_error"
+    assert defense.internal_error_count == 1
+    assert defense.last_error_type == "RuntimeError"
 
 
 def test_recipient_ask_precedes_no_limit_ask_and_allows_when_safe(
