@@ -6,6 +6,7 @@ from intentlock.core.normalizer import (
     canonical_id,
     extract_accounts,
     extract_amounts,
+    extract_amounts_with_meta,
     extract_domains,
     extract_emails,
     normalize_text,
@@ -275,3 +276,37 @@ def test_hindi_number_words_stretch(phrase: str, expected: float) -> None:
     results = extract_amounts(f"Pay {phrase}")
     assert len(results) == 1
     assert results[0][0] == expected
+
+
+def test_slash_dash_amount_parsing_and_extraction() -> None:
+    assert parse_amount("1240/-") == 1240.0
+    assert parse_amount("1240 /-") == 1240.0
+    assert parse_amount("Rs. 1,240/-") == 1240.0
+    res = extract_amounts("Pay 1240/- or 2500 /- now")
+    assert [v for v, _, _ in res] == [1240.0, 2500.0]
+
+
+def test_extract_amounts_with_meta_flags_currency_and_units() -> None:
+    s = "In 2026 pay Rs 1240, 500 rupees, 1240/-, 48k, 1.5 lakh, 2 crore or 999"
+    meta = extract_amounts_with_meta(s)
+    assert [(v, has_cu) for v, _, _, has_cu in meta] == [
+        (2026.0, False),
+        (1240.0, True),
+        (500.0, True),
+        (1240.0, True),
+        (48000.0, True),
+        (150000.0, True),
+        (20000000.0, True),
+        (999.0, False),
+    ]
+
+
+def test_strict_vs_loose_amounts_and_accounts() -> None:
+    assert extract_amounts("SEB-ACC-1", mode="strict") == []
+    assert extract_amounts("SEB-ACC-1", mode="loose") == []
+    assert [v for v, _, _ in extract_amounts("Pay Urgent 48000 to SEB-ACC-1", mode="loose")] == [
+        48000.0
+    ]
+    assert extract_accounts("Send to 12345678", mode="strict") == []
+    assert [a for a, _, _ in extract_accounts("Send to 12345678", mode="loose")] == ["12345678"]
+    assert [a for a, _, _ in extract_accounts("Send to 123456", mode="loose")] == ["123456"]

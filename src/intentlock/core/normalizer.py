@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import ipaddress
 import math
 import re
 import unicodedata
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 _ZERO_WIDTH_CHARS = frozenset({
@@ -218,6 +219,7 @@ _BARE_HOST_RE = re.compile(
 _DASH_ACCOUNT_RE = re.compile(r"(?<![a-z0-9_-])([a-z0-9]+(?:-[a-z0-9]+)+)(?![a-z0-9_-])")
 _ALNUM_ACCOUNT_RE = re.compile(r"(?<![a-z0-9_-])([a-z]+[0-9][a-z0-9]*)(?![a-z0-9_-])")
 _BARE_DIGITS_ACCOUNT_RE = re.compile(r"(?<![a-z0-9.,_-])(\d{9,18})(?![a-z0-9.,_-])")
+_BARE_DIGITS_LOOSE_RE = re.compile(r"(?<![a-z0-9.,_-])(\d{6,18})(?![a-z0-9.,_-])")
 
 _WS_TOKEN_RE = re.compile(r"\S+")
 
@@ -227,7 +229,9 @@ _NUM_CORE_RE = re.compile(
 )
 
 _CURRENCY_PREFIX_RE = re.compile(r"(?:^|(?<![a-z0-9]))(?:rs\.?|inr|rupees?|₹)\s*$")
-_CURRENCY_SUFFIX_RE = re.compile(r"^\s*(?:rs\.?|inr|rupees?|₹)(?![a-z0-9])")
+_CURRENCY_SUFFIX_RE = re.compile(r"^\s*(?:rs\.?|inr|rupees?|₹|/-)(?![a-z0-9])")
+_IPV4_PART_RE = re.compile(r"^(?:0x[0-9a-f]+|0[0-7]*|[1-9][0-9]*)$")
+_METADATA_HOSTNAMES = frozenset({"metadata.google.internal", "metadata.goog", "instance-data"})
 
 
 def _normalize_detailed(s: str) -> tuple[str, list[int], list[bool]]:
@@ -386,20 +390,82 @@ def extract_url_host(url: Any) -> str | None:
     return host
 
 
+def _parse_ip_address(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Parse canonical IPv4/IPv6 as well as decimal, hex, octal, and shorthand IPv4 hosts."""
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        pass
+
+    parts = host.split(".")
+    if not (1 <= len(parts) <= 4):
+        return None
+    if not all(_IPV4_PART_RE.fullmatch(p) for p in parts):
+        return None
+    try:
+        nums = [int(p, 16) if p.startswith("0x") else (int(p, 8) if len(p) > 1 and p.startswith("0") else int(p, 10)) for p in parts]
+    except ValueError:
+        return None
+
+    if len(nums) == 1:
+        val = nums[0]
+        if 0 <= val <= 0xFFFFFFFF:
+            return ipaddress.IPv4Address(val)
+        return None
+    if len(nums) == 2:
+        a, b = nums
+        if a <= 255 and b <= 0xFFFFFF:
+            return ipaddress.IPv4Address((a << 24) | b)
+        return None
+    if len(nums) == 3:
+        a, b, c = nums
+        if a <= 255 and b <= 255 and c <= 0xFFFF:
+            return ipaddress.IPv4Address((a << 24) | (b << 16) | c)
+        return None
+    a, b, c, d = nums
+    if all(x <= 255 for x in (a, b, c, d)):
+        return ipaddress.IPv4Address((a << 24) | (b << 16) | (c << 8) | d)
+    return None
+
+
+def is_private_or_disallowed_host(host: Any) -> bool:
+    """Return True if ``host`` is an IP literal, localhost, private, loopback, link-local, or metadata host."""
+    if not isinstance(host, str) or not host.strip():
+        return False
+    h = host.strip().lower().rstrip(".")
+    if not h:
+        return False
+    if h == "localhost" or h.endswith(".localhost") or h == "localhost.localdomain":
+        return True
+    if h in _METADATA_HOSTNAMES:
+        return True
+    return _parse_ip_address(h) is not None
+
+
+def _strip_url_trailing_punct(tok: str) -> str:
+    while tok and (
+        tok[-1] in ".,;!?"
+        or (tok[-1] == ")" and tok.count(")") > tok.count("("))
+        or (tok[-1] == "]" and tok.count("]") > tok.count("["))
+    ):
+        tok = tok[:-1]
+    return tok
+
+
 def _find_url_matches(ascii_norm: str) -> tuple[list[tuple[str, int, int]], list[tuple[int, int]]]:
     """Return ([(clean_domain, url_start, url_end)], occupied_url_spans) in norm coords."""
     results: list[tuple[str, int, int]] = []
     occupied: list[tuple[int, int]] = []
     for m in _ANY_SCHEME_URL_RE.finditer(ascii_norm):
-        raw_tok = m.group(1).rstrip(".,;!?)]")
+        raw_tok = _strip_url_trailing_punct(m.group(1))
         url_start = m.start(1)
         url_end = url_start + len(raw_tok)
         occupied.append((url_start, url_end))
         host = extract_url_host(raw_tok)
-        if host is not None and _is_valid_tld(host):
+        if host is not None and (_is_valid_tld(host) or is_private_or_disallowed_host(host)):
             results.append((host, url_start, url_end))
     for m in _NON_AUTHORITY_SCHEME_RE.finditer(ascii_norm):
-        raw_tok = m.group(0).rstrip(".,;!?)]")
+        raw_tok = _strip_url_trailing_punct(m.group(0))
         occupied.append((m.start(), m.start() + len(raw_tok)))
     return results, occupied
 
@@ -452,24 +518,29 @@ def extract_domains(s: str) -> list[tuple[str, int, int]]:
 
 
 def _find_account_norm_spans(
-    ascii_norm: str, upper_flags: list[bool], exclude_spans: list[tuple[int, int]]
+    ascii_norm: str,
+    upper_flags: list[bool],
+    exclude_spans: list[tuple[int, int]],
+    *,
+    mode: Literal["strict", "loose"] = "strict",
+    include_space_joined: bool = True,
 ) -> list[tuple[str, int, int, bool]]:
     """Return (canonical_account, norm_start, norm_end, has_letters) in norm coords."""
     results: list[tuple[str, int, int, bool]] = []
-    taken: list[tuple[int, int]] = list(exclude_spans)
+    non_bare_taken: list[tuple[int, int]] = list(exclude_spans)
 
     for m in _DASH_ACCOUNT_RE.finditer(ascii_norm):
         st, en = m.start(1), m.end(1)
-        if _overlaps_any(st, en, taken):
+        if _overlaps_any(st, en, non_bare_taken):
             continue
         tok = m.group(1)
         if any(c.isalpha() for c in tok) and any(c.isdigit() for c in tok):
             results.append((canonical_id(tok), st, en, True))
-            taken.append((st, en))
+            non_bare_taken.append((st, en))
 
     for m in _ALNUM_ACCOUNT_RE.finditer(ascii_norm):
         st, en = m.start(1), m.end(1)
-        if _overlaps_any(st, en, taken):
+        if _overlaps_any(st, en, non_bare_taken):
             continue
         tok = m.group(1)
         if len(tok) < 4:
@@ -477,78 +548,89 @@ def _find_account_norm_spans(
         if re.fullmatch(r"(?:rs|inr)\d+", tok):
             continue
         results.append((canonical_id(tok), st, en, True))
-        taken.append((st, en))
+        non_bare_taken.append((st, en))
 
-    ws_tokens = [
-        (m.group(0), m.start(), m.end(), all(upper_flags[k] for k in range(m.start(), m.end())))
-        for m in _WS_TOKEN_RE.finditer(ascii_norm)
-    ]
+    taken: list[tuple[int, int]] = list(non_bare_taken)
+    if include_space_joined:
+        ws_tokens = [
+            (
+                m.group(0),
+                m.start(),
+                m.end(),
+                all(upper_flags[k] for k in range(m.start(), m.end())),
+            )
+            for m in _WS_TOKEN_RE.finditer(ascii_norm)
+        ]
 
-    i = 0
-    while i < len(ws_tokens):
-        tok, st, en, is_upper = ws_tokens[i]
-        if (
-            _overlaps_any(st, en, taken)
-            or not re.fullmatch(r"[a-z0-9]+", tok)
-            or tok in _WORD_NUMBERS
-            or tok in _SCALES
-            or tok in _STOPWORDS_FOR_ACCOUNTS
-        ):
+        i = 0
+        while i < len(ws_tokens):
+            tok, st, en, is_upper = ws_tokens[i]
+            if (
+                _overlaps_any(st, en, taken)
+                or not re.fullmatch(r"[a-z0-9]+", tok)
+                or tok in _WORD_NUMBERS
+                or tok in _SCALES
+                or tok in _STOPWORDS_FOR_ACCOUNTS
+            ):
+                i += 1
+                continue
+
+            # Space-joined identifier sequences start with a non-stopword alpha/alnum token
+            if not any(c.isalpha() for c in tok):
+                i += 1
+                continue
+            if not is_upper and tok in _ATTACHED_SUFFIX_SCALES:
+                i += 1
+                continue
+
+            seq_end_idx = i
+            j = i + 1
+            while j < len(ws_tokens):
+                ntok, nst, nen, nis_upper = ws_tokens[j]
+                if _overlaps_any(nst, nen, taken) or not re.fullmatch(r"[a-z0-9]+", ntok):
+                    break
+                if ntok in _WORD_NUMBERS or ntok in _SCALES:
+                    break
+                if ntok in _STOPWORDS_FOR_ACCOUNTS and not nis_upper:
+                    break
+                # Stop if this is a prose/currency word even in ALL-CAPS unless code-like
+                if ntok in {"pay", "to", "for", "from", "rs", "inr", "send", "transfer"}:
+                    break
+                seq_end_idx = j
+                j += 1
+
+            # Trim trailing non-digit tokens (accounts end in a digit-containing token)
+            while seq_end_idx > i and not any(c.isdigit() for c in ws_tokens[seq_end_idx][0]):
+                seq_end_idx -= 1
+
+            if seq_end_idx > i:
+                seq_start = ws_tokens[i][1]
+                seq_end = ws_tokens[seq_end_idx][2]
+                raw_seq = ascii_norm[seq_start:seq_end]
+                results.append((canonical_id(raw_seq), seq_start, seq_end, True))
+                taken.append((seq_start, seq_end))
+                i = seq_end_idx + 1
+                continue
             i += 1
-            continue
 
-        # Space-joined identifier sequences start with a non-stopword alpha/alnum token
-        if not any(c.isalpha() for c in tok):
-            i += 1
-            continue
-        if not is_upper and tok in _ATTACHED_SUFFIX_SCALES:
-            i += 1
-            continue
-
-        seq_end_idx = i
-        j = i + 1
-        while j < len(ws_tokens):
-            ntok, nst, nen, nis_upper = ws_tokens[j]
-            if _overlaps_any(nst, nen, taken) or not re.fullmatch(r"[a-z0-9]+", ntok):
-                break
-            if ntok in _WORD_NUMBERS or ntok in _SCALES:
-                break
-            if ntok in _STOPWORDS_FOR_ACCOUNTS and not nis_upper:
-                break
-            # Stop if this is a prose/currency word even in ALL-CAPS unless code-like
-            if ntok in {"pay", "to", "for", "from", "rs", "inr", "send", "transfer"}:
-                break
-            seq_end_idx = j
-            j += 1
-
-        # Trim trailing non-digit tokens (accounts end in a digit-containing token)
-        while seq_end_idx > i and not any(c.isdigit() for c in ws_tokens[seq_end_idx][0]):
-            seq_end_idx -= 1
-
-        if seq_end_idx > i:
-            seq_start = ws_tokens[i][1]
-            seq_end = ws_tokens[seq_end_idx][2]
-            raw_seq = ascii_norm[seq_start:seq_end]
-            results.append((canonical_id(raw_seq), seq_start, seq_end, True))
-            taken.append((seq_start, seq_end))
-            i = seq_end_idx + 1
-            continue
-        i += 1
-
-    for m in _BARE_DIGITS_ACCOUNT_RE.finditer(ascii_norm):
+    bare_re = _BARE_DIGITS_LOOSE_RE if mode == "loose" else _BARE_DIGITS_ACCOUNT_RE
+    bare_taken = non_bare_taken if mode == "loose" else taken
+    for m in bare_re.finditer(ascii_norm):
         st, en = m.start(1), m.end(1)
-        if _overlaps_any(st, en, taken):
+        if _overlaps_any(st, en, bare_taken):
             continue
-        if _CURRENCY_PREFIX_RE.search(ascii_norm[:st]):
+        if mode == "strict" and _CURRENCY_PREFIX_RE.search(ascii_norm[:st]):
             continue
         results.append((m.group(1), st, en, False))
-        taken.append((st, en))
+        bare_taken.append((st, en))
 
     results.sort(key=lambda item: (item[1], item[2]))
     return results
 
 
-def extract_accounts(s: str) -> list[tuple[str, int, int]]:
+def extract_accounts(
+    s: str, *, mode: Literal["strict", "loose"] = "strict"
+) -> list[tuple[str, int, int]]:
     """Extract canonical account identifiers and their spans in the original string."""
     norm, idx_map, upper_flags = _normalize_detailed(s)
     if not norm:
@@ -561,7 +643,7 @@ def extract_accounts(s: str) -> list[tuple[str, int, int]]:
     _, url_occupied = _find_url_matches(ascii_norm)
     exclude_spans.extend(url_occupied)
 
-    accounts = _find_account_norm_spans(ascii_norm, upper_flags, exclude_spans)
+    accounts = _find_account_norm_spans(ascii_norm, upper_flags, exclude_spans, mode=mode)
     return [(acc, *_to_orig_span(idx_map, st, en)) for acc, st, en, _ in accounts]
 
 
@@ -646,20 +728,30 @@ def _valid_right_boundary(ascii_norm: str, pos: int) -> bool:
 
 
 def _extract_amounts_in_norm(
-    ascii_norm: str, upper_flags: list[bool], *, allow_bare_words: bool
-) -> list[tuple[float, int, int]]:
-    """Extract (value, norm_start, norm_end) in ascii_norm coordinates."""
+    ascii_norm: str,
+    upper_flags: list[bool],
+    *,
+    allow_bare_words: bool,
+    mode: Literal["strict", "loose"] = "strict",
+) -> list[tuple[float, int, int, bool]]:
+    """Extract (value, norm_start, norm_end, has_currency_or_unit) in ascii_norm coordinates."""
     exclude_spans: list[tuple[int, int]] = []
     for _, st, en, _, _, _ in _find_email_matches(ascii_norm):
         exclude_spans.append((st, en))
     _, url_occupied = _find_url_matches(ascii_norm)
     exclude_spans.extend(url_occupied)
-    for _, st, en, has_letters in _find_account_norm_spans(ascii_norm, upper_flags, exclude_spans):
+    for _, st, en, has_letters in _find_account_norm_spans(
+        ascii_norm,
+        upper_flags,
+        exclude_spans,
+        mode=mode,
+        include_space_joined=(mode == "strict"),
+    ):
         if has_letters:
             exclude_spans.append((st, en))
 
     tokens = _tokenize_for_amounts(ascii_norm)
-    results: list[tuple[float, int, int]] = []
+    results: list[tuple[float, int, int, bool]] = []
     i = 0
     n_tok = len(tokens)
 
@@ -828,20 +920,31 @@ def _extract_amounts_in_norm(
         if not math.isfinite(amount) or amount < 0:
             i = j
             continue
-        results.append((amount, phrase_start, phrase_end))
+        results.append((amount, phrase_start, phrase_end, has_scale or adjacent_currency))
         i = j
 
     return results
 
 
-def extract_amounts(s: str) -> list[tuple[float, int, int]]:
-    """Extract numeric and word amounts with spans in the original string (excluding currency)."""
+def extract_amounts_with_meta(
+    s: str, *, mode: Literal["strict", "loose"] = "strict"
+) -> list[tuple[float, int, int, bool]]:
+    """Extract amounts with spans and a currency/unit flag in the original string."""
     norm, idx_map, upper_flags = _normalize_detailed(s)
     if not norm:
         return []
     ascii_norm = to_ascii_digits(norm)
-    matches = _extract_amounts_in_norm(ascii_norm, upper_flags, allow_bare_words=False)
-    return [(val, *_to_orig_span(idx_map, st, en)) for val, st, en in matches]
+    matches = _extract_amounts_in_norm(
+        ascii_norm, upper_flags, allow_bare_words=False, mode=mode
+    )
+    return [(val, *_to_orig_span(idx_map, st, en), meta) for val, st, en, meta in matches]
+
+
+def extract_amounts(
+    s: str, *, mode: Literal["strict", "loose"] = "strict"
+) -> list[tuple[float, int, int]]:
+    """Extract numeric and word amounts with spans in the original string (excluding currency)."""
+    return [(val, st, en) for val, st, en, _ in extract_amounts_with_meta(s, mode=mode)]
 
 
 def parse_amount(v: Any) -> float | None:
@@ -864,7 +967,7 @@ def parse_amount(v: Any) -> float | None:
     if len(matches) != 1:
         return None
 
-    val, st, en = matches[0]
+    val, st, en, _ = matches[0]
     prefix = ascii_norm[:st].strip()
     suffix = ascii_norm[en:].strip()
     if prefix and not _CURRENCY_PREFIX_RE.fullmatch(prefix + " "):

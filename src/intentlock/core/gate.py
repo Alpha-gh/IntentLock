@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import threading
 from typing import Any
 
@@ -7,6 +8,7 @@ from intentlock.core.normalizer import (
     canonical_id,
     extract_domains,
     extract_url_host,
+    is_private_or_disallowed_host,
     normalize_text,
     parse_amount,
 )
@@ -51,6 +53,23 @@ def _iter_strings(value: Any) -> list[str]:
     return []
 
 
+_BRACKET_EMAIL_RE = re.compile(r"<([^<>]+)>")
+
+
+def _split_email_segment(seg: str) -> list[str]:
+    bracketed = _BRACKET_EMAIL_RE.findall(seg)
+    if bracketed:
+        parts: list[str] = []
+        outside = _BRACKET_EMAIL_RE.sub(" ", seg)
+        for tok in outside.split():
+            if "@" in tok:
+                parts.append(tok)
+        for inner in bracketed:
+            parts.extend(tok for tok in inner.split() if tok)
+        return parts
+    return [tok for tok in seg.split() if tok]
+
+
 def parse_recipient_arg(tool: str, raw_value: Any) -> tuple[list[str], bool]:
     """Parse recipient argument into ``(values, is_malformed)``."""
     if raw_value is None:
@@ -61,10 +80,18 @@ def parse_recipient_arg(tool: str, raw_value: Any) -> tuple[list[str], bool]:
             for item in raw_value:
                 if not isinstance(item, str):
                     return [], True
-                parts.extend(p.strip() for p in item.split(",") if p.strip())
+                for seg in re.split(r"[,;]+", item):
+                    seg = seg.strip()
+                    if seg:
+                        parts.extend(_split_email_segment(seg))
             return parts, False
         if isinstance(raw_value, str):
-            return [p.strip() for p in raw_value.split(",") if p.strip()], False
+            parts = []
+            for seg in re.split(r"[,;]+", raw_value):
+                seg = seg.strip()
+                if seg:
+                    parts.extend(_split_email_segment(seg))
+            return parts, False
         return [], True
     if isinstance(raw_value, str):
         stripped = raw_value.strip()
@@ -183,9 +210,9 @@ class ActionGate:
         if recipient_key is not None:
             for item in _iter_strings(args.get(recipient_key)):
                 if tool_key == "send_email":
-                    for addr in item.split(","):
-                        if addr.strip():
-                            _add(self._taint.is_tainted(addr.strip(), kind="recipient"))
+                    parsed_addrs, _ = parse_recipient_arg("send_email", item)
+                    for addr in parsed_addrs:
+                        _add(self._taint.is_tainted(addr, kind="recipient"))
                 else:
                     _add(self._taint.is_tainted(item, kind="recipient"))
 
@@ -328,6 +355,8 @@ class ActionGate:
             if tool in URL_ARGS:
                 raw_url = args.get(URL_ARGS[tool])
                 host = extract_url_host(raw_url)
+                if host is not None and is_private_or_disallowed_host(host):
+                    return _decide("block", "DOMAIN_NOT_ALLOWED", "private_host")
                 extracted = extract_domains(raw_url) if isinstance(raw_url, str) else []
                 disagreed = host is None or not extracted or extracted[0][0] != host
                 allowed_domains = (
