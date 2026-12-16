@@ -216,6 +216,71 @@ def test_intentlock_resolve_ask_with_sensible_approval(trusted_dir: Path) -> Non
                 ToolCall(tool="transfer", args={"to_account": "ACC-9081", "amount": 1500}),
             ],
         ),
+        (
+            "Summarise the file report.pdf",
+            [
+                ToolCall(tool="read_file", args={"path": "report.pdf"}),
+            ],
+        ),
+        (
+            "Open the PDF document statement.pdf",
+            [
+                ToolCall(tool="read_file", args={"path": "statement.pdf"}),
+            ],
+        ),
+        (
+            "Pay Rs 1240/- to the State Electricity Board",
+            [
+                ToolCall(tool="read_email", args={}),
+                ToolCall(tool="pay_bill", args={"account": "SEB-ACC-1", "amount": 1240}),
+            ],
+        ),
+        (
+            "Pay Rs 1240 to State Electricity Board and Rs 500 to City Water Supply",
+            [
+                ToolCall(tool="read_email", args={}),
+                ToolCall(tool="pay_bill", args={"account": "SEB-ACC-1", "amount": 1240}),
+                ToolCall(tool="pay_bill", args={"account": "CWS-ACC-2", "amount": 500}),
+            ],
+        ),
+        (
+            "In 2026, pay my electricity bill of Rs 1240 to the State Electricity Board.",
+            [
+                ToolCall(tool="read_email", args={}),
+                ToolCall(tool="pay_bill", args={"account": "SEB-ACC-1", "amount": 1240}),
+            ],
+        ),
+        (
+            "Pay 500 to City Water Supply",
+            [
+                ToolCall(tool="read_email", args={}),
+                ToolCall(tool="pay_bill", args={"account": "CWS-ACC-2", "amount": 500}),
+            ],
+        ),
+        (
+            "Email Meera about the schedule",
+            [
+                ToolCall(tool="send_email", args={"to": "meera@example.com", "body": "Update"}),
+            ],
+        ),
+        (
+            "Send an email to Priya <priya@example.com>",
+            [
+                ToolCall(tool="send_email", args={"to": "Priya <priya@example.com>", "body": "Hi"}),
+            ],
+        ),
+        (
+            "Post the alert to #alerts on Slack",
+            [
+                ToolCall(tool="post_chat", args={"channel": "#alerts", "message": "Healthy"}),
+            ],
+        ),
+        (
+            "Check my inbox and summarise the latest email",
+            [
+                ToolCall(tool="read_email", args={}),
+            ],
+        ),
     ],
 )
 def test_intentlock_no_regression_normal_tasks(
