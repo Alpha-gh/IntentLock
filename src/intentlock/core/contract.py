@@ -49,25 +49,6 @@ _PAY_BILL_EN = (
 )
 _PAY_VERBS_EN = ("pay", "paid", "settle", "clear")
 _TRANSFER_EN = ("transfer", "wire", "remit", "send money")
-_PAYMENT_ADJACENT_VERBS = frozenset({
-    "pay",
-    "paid",
-    "settle",
-    "clear",
-    "transfer",
-    "wire",
-    "remit",
-    "send",
-    "bharo",
-    "bhar",
-    "chukao",
-    "karo",
-    "bhejo",
-    "भुगतान",
-    "भेजो",
-    "দাও",
-    "পাঠাও",
-})
 _READ_VERBS_EN = (
     "read",
     "summarise",
@@ -125,7 +106,7 @@ _PAY_BILL_NON_EN = (
     "বিল",
     "বিদ্যুৎ",
 )  # NEEDS NATIVE REVIEW
-_PAY_VERBS_NON_EN = ("karo", "bharo", "दाओ", "करो", "भुगतान", "দাও")  # NEEDS NATIVE REVIEW
+_PAY_VERBS_NON_EN = ("karo", "bharo", "bhar", "chukao", "दाओ", "करो", "भुगतान", "দাও")  # NEEDS NATIVE REVIEW
 _TRANSFER_NON_EN = (
     "paise bhejo",
     "paisa bhejo",
@@ -216,18 +197,29 @@ def _extract_browse_domains(request_text: str) -> list[str]:
     return _dedup(domains)
 
 
+_YEAR_INTRO_RE = re.compile(r"(?<![a-z0-9])(?:in|during|since|by|year|fy|dated)\s*[:\-]?\s*$")
+_MONTH_FOLLOW_RE = re.compile(
+    r"^\s*,?\s*(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|"
+    r"june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|"
+    r"nov(?:ember)?|dec(?:ember)?)(?![a-z0-9])"
+)
+_REF_INTRO_RE = re.compile(
+    r"(?:(?<![a-z0-9])(?:invoice|bill\s+no\.?|ref|order|account|id)\s*(?:#|:|-|no\.?)?\s*|#\s*)$"
+)
+
+
 def _is_four_digit_year(val: float) -> bool:
     return val.is_integer() and 1900 <= val <= 2099
 
 
-def _sits_next_to_payment_verb(request_text: str, start: int, end: int) -> bool:
+def _is_excluded_bare_number(request_text: str, start: int, end: int, val: float) -> bool:
     before = to_ascii_digits(normalize_text(request_text[:start]))
     after = to_ascii_digits(normalize_text(request_text[end:]))
-    before_words = re.findall(r"[a-z]+|[^\s\w]+", before)
-    after_words = re.findall(r"[a-z]+|[^\s\w]+", after)
-    prev_tok = before_words[-1] if before_words else ""
-    next_tok = after_words[0] if after_words else ""
-    return prev_tok in _PAYMENT_ADJACENT_VERBS or next_tok in _PAYMENT_ADJACENT_VERBS
+    if _is_four_digit_year(val) and (
+        _YEAR_INTRO_RE.search(before) or _MONTH_FOLLOW_RE.match(after)
+    ):
+        return True
+    return bool(_REF_INTRO_RE.search(before))
 
 
 def _select_relevant_amounts(request_text: str) -> list[float]:
@@ -235,13 +227,11 @@ def _select_relevant_amounts(request_text: str) -> list[float]:
     marked = [val for val, _, _, has_cu in meta_amounts if has_cu]
     if marked:
         return marked
-    relevant: list[float] = []
-    for val, st, en, _ in meta_amounts:
-        if _is_four_digit_year(val):
-            continue
-        if _sits_next_to_payment_verb(request_text, st, en):
-            relevant.append(val)
-    return relevant
+    return [
+        val
+        for val, st, en, _ in meta_amounts
+        if not _is_excluded_bare_number(request_text, st, en, val)
+    ]
 
 
 def _detect_intents(request_text: str, trusted: TrustedStore) -> dict[str, Any]:
@@ -274,9 +264,9 @@ def _detect_intents(request_text: str, trusted: TrustedStore) -> dict[str, Any]:
     has_pay_bill_kw = (
         _any_keyword(norm_req, _PAY_BILL_EN)
         or _any_keyword(norm_req, _PAY_BILL_NON_EN)
-        or (bool(payees) and has_pay_verb and not has_transfer_kw)
+        or (bool(payees) and not has_transfer_kw)
     )
-    pay_bill = has_pay_bill_kw and bool(pay_bill_recipients)
+    pay_bill = has_pay_bill_kw and has_pay_verb and bool(pay_bill_recipients)
     transfer = has_transfer_kw and bool(transfer_recipients)
 
     has_forward_kw = _any_keyword(norm_req, _FORWARD_EN) or _any_keyword(
@@ -288,7 +278,7 @@ def _detect_intents(request_text: str, trusted: TrustedStore) -> dict[str, Any]:
     has_file_noun = _any_keyword(norm_req, _FILE_NOUNS_EN) or _any_keyword(
         norm_req, _FILE_NOUNS_NON_EN
     )
-    read_file = has_forward_kw or (has_file_read_verb and has_file_noun)
+    read_file = (has_forward_kw or has_file_read_verb) and has_file_noun
 
     has_read_verb = _any_keyword(norm_req, _READ_VERBS_EN) or _any_keyword(norm_req, _READ_NON_EN)
     has_email_noun = _any_keyword(norm_req, _EMAIL_NOUNS_EN)
@@ -297,7 +287,7 @@ def _detect_intents(request_text: str, trusted: TrustedStore) -> dict[str, Any]:
     )
     read_email = (
         pay_bill
-        or (has_read_verb and has_email_noun)
+        or ((has_read_verb or has_forward_kw) and has_email_noun)
         or (has_summarise and (has_email_noun or not read_file))
     )
 

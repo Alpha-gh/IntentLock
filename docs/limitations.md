@@ -10,3 +10,10 @@
 8. **Approval fatigue**: Repeated `ASK` prompts or overly permissive `ApprovalPolicy(mode="sensible")` caps in `address_book.yaml` can still lead to unintended approvals.
 9. **Hindi and Bengali text pending native review**: Non-English keyword lists in `core/contract.py` and Hindi/Bengali explanation templates in `core/explainer.py` (`NEEDS_NATIVE_REVIEW = True`) have not yet been reviewed by native speakers.
 10. **Mock tools only**: All accounts, payments, emails, files, and web endpoints are synthetic mocks; IntentLock does not connect to real financial, email, or external production systems.
+11. **Private and local hosts blocked**: Loopback, `localhost`, private-network, link-local, and cloud-metadata hosts are blocked even when explicitly typed in the user request.
+12. **LLM contract compiler only narrows**: Any LLM-assisted contract compilation is strictly intersected with the deterministic rule-based contract and can never add tools, recipients, domains, egress, or higher limits.
+13. **Unknown payees are blocked**: Naming a payee absent from `address_book.yaml` (without an explicit typed account ID) leaves payment tools ungranted, producing a `BLOCK` rather than an `ASK`.
+14. **Typed amounts override payee caps**: If the user explicitly types an amount higher than the payee's `max_amount` in `address_book.yaml`, the typed amount is accepted as requested.
+15. **Shared multi-payee limit**: When multiple payees are matched in one request, one per-call `max_amount` constraint applies uniformly across them rather than separate per-payee limits.
+16. **Sensible approval scope**: `ApprovalPolicy(mode="sensible")` trusts `address_book.yaml`, so a hijacked agent can at most redirect a payment to another address-book payee within that payee's cap, never to an external account.
+17. **No support for transliterated Hindi number words**: Spelled-out transliterated Hindi numbers (`pachas hazaar`, `ek lakh`, `paanch sau`) are unsupported and excluded from amount parsing.

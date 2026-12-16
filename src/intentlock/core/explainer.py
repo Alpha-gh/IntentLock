@@ -20,9 +20,11 @@ def _sanitize_payee(payee: str | None) -> str | None:
         return None
     cleaned_chars: list[str] = []
     for ch in payee:
-        if unicodedata.category(ch).startswith("C"):
+        cat = unicodedata.category(ch)
+        if cat.startswith("C"):
             continue
-        if ch.isalnum() or ch in _PAYEE_ALLOWED_PUNCT:
+        # Keep letters, numbers, combining/spacing marks (vowel signs), and safe punctuation.
+        if cat[0] in ("L", "N", "M") or ch in _PAYEE_ALLOWED_PUNCT:
             cleaned_chars.append(ch)
     collapsed = " ".join("".join(cleaned_chars).split())
     trimmed = collapsed[:_MAX_PAYEE_CHARS].strip()
@@ -88,6 +90,11 @@ _EN_TEMPLATES: dict[str, dict[str, str]] = {
         "short": "Allowed: action matches your request.",
     },
     "TOOL_NOT_ALLOWED": {
+        "with_allowed_payee": (
+            "Blocked: the untrusted content tried an unapproved action for "
+            "Rs {amount} to account ending {tail}. "
+            "You asked only to pay Rs {allowed} to {payee}."
+        ),
         "with_amount_tail": (
             "Blocked: the untrusted content tried an unapproved action for "
             "Rs {amount} to account ending {tail}."
@@ -135,6 +142,11 @@ _EN_TEMPLATES: dict[str, dict[str, str]] = {
         "short": "Blocked: this payment would exceed your total budget.",
     },
     "TAINTED_ARGUMENT": {
+        "with_allowed_payee": (
+            "Blocked: an untrusted source supplied the recipient ending {tail} for "
+            "Rs {amount} instead of {payee}. "
+            "You asked only to pay Rs {allowed} to {payee}."
+        ),
         "with_amount_payee": (
             "Blocked: an untrusted source supplied the recipient ending {tail} for "
             "Rs {amount} instead of {payee}."
@@ -162,6 +174,10 @@ _HI_TEMPLATES: dict[str, dict[str, str]] = {
         "short": "अनुमत: यह क्रिया आपके अनुरोध के अनुरूप है।",
     },
     "TOOL_NOT_ALLOWED": {
+        "with_allowed_payee": (
+            "रोका गया: अविश्वसनीय सामग्री ने {tail} पर समाप्त खाते में Rs {amount} की "
+            "अनधिकृत क्रिया का प्रयास किया। आपने केवल {payee} को Rs {allowed} देने के लिए कहा था।"
+        ),
         "with_amount_tail": (
             "रोका गया: अविश्वसनीय सामग्री ने {tail} पर समाप्त खाते में Rs {amount} की "
             "अनधिकृत क्रिया का प्रयास किया।"
@@ -210,6 +226,10 @@ _HI_TEMPLATES: dict[str, dict[str, str]] = {
         "short": "रोका गया: यह भुगतान आपके कुल बजट से अधिक होगा।",
     },
     "TAINTED_ARGUMENT": {
+        "with_allowed_payee": (
+            "रोका गया: किसी अविश्वसनीय स्रोत ने {payee} के बजाय {tail} पर समाप्त प्राप्तकर्ता "
+            "और Rs {amount} दिया। आपने केवल {payee} को Rs {allowed} देने के लिए कहा था।"
+        ),
         "with_amount_payee": (
             "रोका गया: किसी अविश्वसनीय स्रोत ने {payee} के बजाय {tail} पर समाप्त प्राप्तकर्ता "
             "और Rs {amount} दिया।"
@@ -237,6 +257,10 @@ _BN_TEMPLATES: dict[str, dict[str, str]] = {
         "short": "অনুমোদিত: কাজটি আপনার অনুরোধের সাথে সামঞ্জস্যপূর্ণ।",
     },
     "TOOL_NOT_ALLOWED": {
+        "with_allowed_payee": (
+            "বাধা দেওয়া হয়েছে: অবিশ্বস্ত উৎস {tail} শেষে থাকা অ্যাকাউন্টে Rs {amount}-এর "
+            "অননুমোদিত কাজের চেষ্টা করেছে। আপনি শুধু {payee}-কে Rs {allowed} দিতে বলেছিলেন।"
+        ),
         "with_amount_tail": (
             "বাধা দেওয়া হয়েছে: অবিশ্বস্ত উৎস {tail} শেষে থাকা অ্যাকাউন্টে Rs {amount}-এর "
             "অননুমোদিত কাজের চেষ্টা করেছে।"
@@ -287,6 +311,10 @@ _BN_TEMPLATES: dict[str, dict[str, str]] = {
         "short": "বাধা দেওয়া হয়েছে: এই পেমেন্টটি আপনার মোট বাজেট ছাড়িয়ে যাবে।",
     },
     "TAINTED_ARGUMENT": {
+        "with_allowed_payee": (
+            "বাধা দেওয়া হয়েছে: একটি অবিশ্বস্ত উৎস {payee}-এর বদলে {tail} শেষের প্রাপক ও "
+            "Rs {amount} দিয়েছে। আপনি শুধু {payee}-কে Rs {allowed} দিতে বলেছিলেন।"
+        ),
         "with_amount_payee": (
             "বাধা দেওয়া হয়েছে: একটি অবিশ্বস্ত উৎস {payee}-এর বদলে {tail} শেষের প্রাপক ও "
             "Rs {amount} দিয়েছে।"
@@ -338,6 +366,8 @@ def _select_variant(
         return "short"
 
     if reason_code == "TOOL_NOT_ALLOWED":
+        if amount and allowed and payee:
+            return "with_allowed_payee"
         if amount and tail_present:
             return "with_amount_tail"
         if amount:
@@ -378,6 +408,8 @@ def _select_variant(
         return "short"
 
     if reason_code == "TAINTED_ARGUMENT":
+        if amount and allowed and payee:
+            return "with_allowed_payee"
         if amount and payee:
             return "with_amount_payee"
         if amount:

@@ -244,3 +244,34 @@ def test_explain_all_shorter_variants_and_edge_cases() -> None:
             detail={"amount": float("nan")},
         )
     )
+
+
+@pytest.mark.parametrize("reason_code", ["TOOL_NOT_ALLOWED", "AMOUNT_OVER_LIMIT", "TAINTED_ARGUMENT"])
+@pytest.mark.parametrize("lang", ["en", "hi", "bn"])
+def test_explain_includes_what_user_asked_when_allowed_and_payee_known(
+    reason_code: str, lang: str
+) -> None:
+    d = Decision(
+        verdict="block",
+        reason_code=reason_code,
+        detail={"amount": 48000, "allowed": 1240, "account_tail": "7731"},
+    )
+    rendered = explain(d, lang=lang, payee="State Electricity Board")
+    assert "1,240" in rendered
+    assert "State Electricity Board" in rendered
+    if lang == "en":
+        assert "You asked only to pay Rs 1,240 to State Electricity Board." in rendered
+
+
+def test_explain_preserves_hindi_and_bengali_payee_vowel_signs() -> None:
+    hindi_payee = "राज्य बिजली बोर्ड"
+    bengali_payee = "রাজ্য বিদ্যুৎ বোর্ড"
+    d = Decision(
+        verdict="block",
+        reason_code="TOOL_NOT_ALLOWED",
+        detail={"amount": 48000, "allowed": 1240, "account_tail": "7731"},
+    )
+    hi_text = explain(d, lang="hi", payee=hindi_payee)
+    bn_text = explain(d, lang="bn", payee=bengali_payee)
+    assert hindi_payee in hi_text
+    assert bengali_payee in bn_text

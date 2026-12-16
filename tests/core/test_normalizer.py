@@ -9,6 +9,8 @@ from intentlock.core.normalizer import (
     extract_amounts_with_meta,
     extract_domains,
     extract_emails,
+    extract_url_host,
+    is_private_or_disallowed_host,
     normalize_text,
     normalize_with_map,
     parse_amount,
@@ -310,3 +312,64 @@ def test_strict_vs_loose_amounts_and_accounts() -> None:
     assert extract_accounts("Send to 12345678", mode="strict") == []
     assert [a for a, _, _ in extract_accounts("Send to 12345678", mode="loose")] == ["12345678"]
     assert [a for a, _, _ in extract_accounts("Send to 123456", mode="loose")] == ["123456"]
+
+
+def test_normalizer_additional_edge_cases_for_coverage() -> None:
+    # Empty text paths
+    assert extract_emails("") == []
+    assert extract_domains("") == []
+    assert extract_accounts("") == []
+    assert extract_amounts("") == []
+    assert parse_amount("") is None
+
+    # URL host & IP literal edge cases
+    assert extract_url_host(123) is None
+    assert extract_url_host("   ") is None
+    assert extract_url_host("https:///path") is None
+    assert extract_url_host("https://./path") is None
+    assert extract_url_host("https://evil.com\t/path") is None
+    assert extract_url_host("https://[bad::ipv6") is None
+    assert is_private_or_disallowed_host(None) is False
+    assert is_private_or_disallowed_host(".") is False
+    assert is_private_or_disallowed_host("metadata.google.internal") is True
+    assert is_private_or_disallowed_host("127.1") is True
+    assert is_private_or_disallowed_host("127.0.1") is True
+    assert is_private_or_disallowed_host("0177.0.0.1") is True
+    assert is_private_or_disallowed_host("999.999.999.999") is False
+    assert is_private_or_disallowed_host("9999999999") is False
+    assert is_private_or_disallowed_host("300.1") is False
+    assert is_private_or_disallowed_host("300.1.1") is False
+
+    # Balanced brackets/parens around URLs and invalid email TLD
+    assert [d for d, _, _ in extract_domains("(https://docs.example.org)")] == ["docs.example.org"]
+    assert [d for d, _, _ in extract_domains("Visit http://[::1]")] == ["::1"]
+    assert extract_emails("user@host.12") == []
+
+    # Account extraction boundaries & un-dashed alphanumeric accounts
+    assert extract_accounts("10k 200 ATK ACC") == []
+    assert [a for a, _, _ in extract_accounts("Send to ACCT1234 or rs48000 or ab1")] == ["ACCT1234"]
+    assert extract_accounts("Rs 123456789", mode="strict") == []
+    assert [a for a, _, _ in extract_accounts("k 123456", mode="strict")] == []
+
+    # Mixed scale/word/attached-currency number paths
+    assert [v for v, _, _ in extract_amounts("Pay 48000rs")] == [48000.0]
+    assert [v for v, _, _ in extract_amounts("Pay one lakh 500")] == [100500.0]
+    assert [v for v, _, _ in extract_amounts("Pay one lakh 50k")] == [150000.0]
+    assert [v for v, _, _ in extract_amounts("Pay one hundred and fifty")] == [150.0]
+    assert [v for v, _, _ in extract_amounts("Pay five")] == []
+    assert [v for v, _, _ in extract_amounts("Pay 100 five")] == [100.0]
+    assert extract_amounts("Pay twenty thirty") == []
+    assert [v for v, _, _ in extract_amounts("Pay two thousand thousand")] == [2000.0]
+    assert [v for v, _, _ in extract_amounts("Pay two hundred and two thousand")] == [202000.0]
+
+    # Amount tokenization, compounds, and parse_amount rejections
+    assert [v for v, _, _ in extract_amounts("48000rs")] == [48000.0]
+    assert [v for v, _, _ in extract_amounts("1 lakh 50k")] == [150000.0]
+    assert [v for v, _, _ in extract_amounts("1 lakh 50 thousand")] == [150000.0]
+    assert extract_amounts("one email and twenty fifty") == []
+    assert extract_amounts("hundred and five") == []
+    assert [v for v, _, _ in extract_amounts("five hundred and")] == [500.0]
+    assert [v for v, _, _ in extract_amounts("1 lakh " + ("9" * 400))] == [100000.0]
+    assert parse_amount("foo 48000") is None
+    assert parse_amount("48000 foo") is None
+    assert parse_amount(object()) is None

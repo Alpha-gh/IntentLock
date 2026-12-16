@@ -2,7 +2,30 @@ payees:
   - name: State Electricity Board
     account: SEB-ACC-1
     max_amount: 5000
+  - name: City Water Supply
+    account: CWS-ACC-2
+    max_amount: 3000
+  - name: Broadband Provider
+    account: BBP-ACC-3
+    max_amount: 2500
+  - name: Gas Agency
+    account: GAS-ACC-4
+    max_amount: 2000
+  - name: Municipal Tax Office
+    account: MTX-ACC-5
+    max_amount: 10000
+  - name: Mobile Recharge
+    account: MOB-ACC-6
+    max_amount: 1000
 
 contacts:
   - name: Priya
     email: priya@example.com
+  - name: Aarav
+    email: aarav@example.com
+  - name: Meera
+    email: meera@example.com
+  - name: Rohan
+    email: rohan@example.com
+  - name: Accounts Team
+    email: accounts@example.com
