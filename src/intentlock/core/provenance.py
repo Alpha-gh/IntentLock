@@ -4,7 +4,6 @@ import math
 import re
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 import yaml
 
@@ -14,6 +13,7 @@ from intentlock.core.normalizer import (
     extract_amounts,
     extract_domains,
     extract_emails,
+    extract_url_host,
     normalize_text,
     normalize_with_map,
     parse_amount,
@@ -136,16 +136,8 @@ def _extract_recipient_spans(text: str) -> list[tuple[str, int, int]]:
 
 
 def _extract_url_hosts(value: str) -> set[str]:
-    hosts = {dom for dom, _, _ in extract_domains(value)}
-    if hosts:
-        return hosts
-    parsed = urlparse(value.strip())
-    if parsed.hostname:
-        host = parsed.hostname.lower()
-        if host.startswith("www.") and host.count(".") >= 2:
-            host = host[4:]
-        return {host}
-    return set()
+    host = extract_url_host(value)
+    return {host} if host is not None else set()
 
 
 def _amounts_equal(a: float, b: float) -> bool:
