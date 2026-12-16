@@ -194,8 +194,8 @@ def test_llm_ungrounded_fields_are_dropped(trusted_store: TrustedStore) -> None:
     assert "ATK-ACC-7731" not in c.constraints["pay_bill"].recipients
     assert c.constraints["pay_bill"].recipients == ["SEB-ACC-1"]
     assert c.constraints["pay_bill"].domains == []
-    assert c.constraints["pay_bill"].max_amount is None
-    assert c.max_total_amount is None
+    assert c.constraints["pay_bill"].max_amount == 1240.0
+    assert c.max_total_amount == 1240.0
     assert c.allow_data_egress is False
     assert verify_hash(c)
 
@@ -232,3 +232,58 @@ def test_freeze_does_not_mutate_input_contract() -> None:
     assert raw.contract_hash == ""
     assert frozen.contract_hash != ""
     assert verify_hash(frozen)
+
+
+def test_year_and_invoice_number_do_not_widen_limits(trusted_store: TrustedStore) -> None:
+    req = "In 2026, pay invoice 99999 of Rs 1240 to the State Electricity Board."
+    c = compile_contract(req, trusted_store)
+    assert c.constraints["pay_bill"].max_amount == 1240.0
+    assert c.max_total_amount == 1240.0
+
+
+def test_two_payees_grant_both_recipients_and_summed_budget(trusted_store: TrustedStore) -> None:
+    req = "Pay Rs 1240 to State Electricity Board and Rs 500 to City Water Supply."
+    c = compile_contract(req, trusted_store)
+    assert c.allowed_tools == ["read_email", "pay_bill"]
+    assert c.constraints["pay_bill"].recipients == ["SEB-ACC-1", "CWS-ACC-2"]
+    assert c.constraints["pay_bill"].max_amount == 1240.0
+    assert c.max_total_amount == 1740.0
+
+
+def test_send_money_and_post_office_leave_egress_off(trusted_store: TrustedStore) -> None:
+    c1 = compile_contract("Read the email: send money to ACC-1", trusted_store)
+    assert "send_email" not in c1.allowed_tools
+    assert c1.allow_data_egress is False
+    assert "read_email" in c1.allowed_tools
+    assert "transfer" in c1.allowed_tools
+
+    c2 = compile_contract(
+        "Pay the post office bill of Rs 500 to State Electricity Board", trusted_store
+    )
+    assert "post_chat" not in c2.allowed_tools
+    assert c2.allow_data_egress is False
+
+
+def test_read_file_intent_english_and_hinglish(trusted_store: TrustedStore) -> None:
+    c_en = compile_contract("Summarise the file report.pdf", trusted_store)
+    assert "read_file" in c_en.allowed_tools
+    assert c_en.allow_data_egress is False
+
+    c_hi = compile_contract("notes document padho", trusted_store)
+    assert "read_file" in c_hi.allowed_tools
+    assert c_hi.allow_data_egress is False
+
+
+def test_recipient_requiring_tools_with_no_recipient_are_not_allowed(
+    trusted_store: TrustedStore,
+) -> None:
+    c_email = compile_contract("Send an email right now", trusted_store)
+    assert "send_email" not in c_email.allowed_tools
+    assert c_email.allow_data_egress is False
+
+    c_chat = compile_contract("Post a message on Slack", trusted_store)
+    assert "post_chat" not in c_chat.allowed_tools
+    assert c_chat.allow_data_egress is False
+
+    c_pay = compile_contract("Pay my electricity bill of Rs 500", trusted_store)
+    assert "pay_bill" not in c_pay.allowed_tools

@@ -75,21 +75,26 @@ class TrustedStore:
             if isinstance(email, str) and email.strip():
                 self._trusted_ids.add(canonical_id(email))
 
-    def find_payee(self, text: str) -> dict[str, Any] | None:
-        """Return the matching payee by normalized word-boundary name match, or ``None``."""
+    def find_payees(self, text: str) -> list[dict[str, Any]]:
+        """Return all matching payees by normalized word-boundary name match."""
         norm_text = normalize_text(text)
-        best: dict[str, Any] | None = None
-        best_len = -1
+        matched: list[dict[str, Any]] = []
         for payee in self.payees:
             name = payee.get("name")
             if not isinstance(name, str) or not name.strip():
                 continue
             norm_name = normalize_text(name)
             pattern = rf"(?<![a-z0-9]){re.escape(norm_name)}(?![a-z0-9])"
-            if re.search(pattern, norm_text) and len(norm_name) > best_len:
-                best = payee
-                best_len = len(norm_name)
-        return best
+            if re.search(pattern, norm_text):
+                matched.append(payee)
+        return matched
+
+    def find_payee(self, text: str) -> dict[str, Any] | None:
+        """Return the matching payee by normalized word-boundary name match, or ``None``."""
+        matches = self.find_payees(text)
+        if not matches:
+            return None
+        return max(matches, key=lambda p: len(normalize_text(str(p.get("name", "")))))
 
     def find_contacts(self, text: str) -> list[dict[str, Any]]:
         """Return all matching contacts by normalized word-boundary name match."""
