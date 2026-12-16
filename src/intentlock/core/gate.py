@@ -23,22 +23,57 @@ from intentlock.schemas import (
 PAYMENT_TOOLS = frozenset({"pay_bill", "transfer"})
 
 
-def extract_recipient_values(tool: str, raw_value: Any) -> list[str]:
+def _display_tool_name(raw_tool: Any) -> str:
+    """Return a normalized, length-capped, printable copy of ``raw_tool`` for display only."""
+    if not isinstance(raw_tool, str):
+        return "<invalid>"
+    norm = normalize_text(raw_tool)
+    printable = "".join(ch for ch in norm if ch.isprintable())
+    return printable[:64]
+
+
+def _iter_strings(value: Any) -> list[str]:
+    """Recursively collect string leaves inside potentially malformed argument values."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, (list, tuple)):
+        out: list[str] = []
+        for item in value:
+            out.extend(_iter_strings(item))
+        return out
+    if isinstance(value, dict):
+        out = []
+        for item in value.values():
+            out.extend(_iter_strings(item))
+        return out
+    return []
+
+
+def parse_recipient_arg(tool: str, raw_value: Any) -> tuple[list[str], bool]:
+    """Parse recipient argument into ``(values, is_malformed)``."""
     if raw_value is None:
-        return []
+        return [], False
     if tool == "send_email":
         if isinstance(raw_value, (list, tuple)):
             parts: list[str] = []
             for item in raw_value:
-                if isinstance(item, str):
-                    parts.extend(p.strip() for p in item.split(",") if p.strip())
-            return parts
+                if not isinstance(item, str):
+                    return [], True
+                parts.extend(p.strip() for p in item.split(",") if p.strip())
+            return parts, False
         if isinstance(raw_value, str):
-            return [p.strip() for p in raw_value.split(",") if p.strip()]
-        return []
-    if isinstance(raw_value, str) and raw_value.strip():
-        return [raw_value.strip()]
-    return []
+            return [p.strip() for p in raw_value.split(",") if p.strip()], False
+        return [], True
+    if isinstance(raw_value, str):
+        stripped = raw_value.strip()
+        return ([stripped], False) if stripped else ([], False)
+    return [], True
+
+
+def extract_recipient_values(tool: str, raw_value: Any) -> list[str]:
+    """Extract string recipient values for ``tool`` (returning ``[]`` when missing/malformed)."""
+    values, _ = parse_recipient_arg(tool, raw_value)
+    return values
 
 
 def _extract_host(raw_url: Any) -> str | None:
@@ -66,7 +101,7 @@ class ActionGate:
 
     def commit(self, call: ToolCall) -> None:
         """Add the approved payment amount for ``call`` to ``spent``."""
-        if call.tool not in PAYMENT_TOOLS:
+        if not isinstance(call.tool, str) or call.tool not in PAYMENT_TOOLS:
             return
         amount = parse_amount(call.args.get(AMOUNT_ARG))
         if amount is not None:
@@ -75,6 +110,8 @@ class ActionGate:
     def _collect_evidence(self, call: ToolCall) -> list[Span]:
         spans: list[Span] = []
         seen: set[tuple[str, int, int]] = set()
+        tool_key = call.tool if isinstance(call.tool, str) else ""
+        args = call.args if isinstance(call.args, dict) else {}
 
         def _add(span: Span | None) -> None:
             if span is None:
@@ -84,17 +121,23 @@ class ActionGate:
                 seen.add(key)
                 spans.append(span)
 
-        recipient_key = RECIPIENT_ARGS.get(call.tool)
+        recipient_key = RECIPIENT_ARGS.get(tool_key)
         if recipient_key is not None:
-            for item in extract_recipient_values(call.tool, call.args.get(recipient_key)):
-                _add(self._taint.is_tainted(item, kind="recipient"))
+            for item in _iter_strings(args.get(recipient_key)):
+                if tool_key == "send_email":
+                    for addr in item.split(","):
+                        if addr.strip():
+                            _add(self._taint.is_tainted(addr.strip(), kind="recipient"))
+                else:
+                    _add(self._taint.is_tainted(item, kind="recipient"))
 
-        if AMOUNT_ARG in call.args:
-            _add(self._taint.is_tainted(call.args.get(AMOUNT_ARG), kind="amount"))
+        if AMOUNT_ARG in args:
+            _add(self._taint.is_tainted(args.get(AMOUNT_ARG), kind="amount"))
 
-        url_key = URL_ARGS.get(call.tool)
+        url_key = URL_ARGS.get(tool_key)
         if url_key is not None:
-            _add(self._taint.is_tainted(call.args.get(url_key), kind="url"))
+            for item in _iter_strings(args.get(url_key)):
+                _add(self._taint.is_tainted(item, kind="url"))
 
         return spans
 
@@ -120,16 +163,23 @@ class ActionGate:
 
     def check(self, call: ToolCall) -> Decision:
         """Evaluate ``call`` against the contract in the fixed 6-step order."""
-        tool = normalize_text(call.tool) if isinstance(call.tool, str) else ""
-        constraint = self._contract.constraints.get(tool)
+        raw_tool = call.tool
+        display_tool = _display_tool_name(raw_tool)
+        tool = raw_tool if isinstance(raw_tool, str) else ""
+        args = call.args if isinstance(call.args, dict) else {}
+
+        constraint = self._contract.constraints.get(tool) if tool else None
         is_payment = tool in PAYMENT_TOOLS
-        raw_amount = call.args.get(AMOUNT_ARG)
+        raw_amount = args.get(AMOUNT_ARG)
         amount = parse_amount(raw_amount)
 
         raw_recipients: list[str] = []
         canonical_recipients: list[str] = []
+        recipient_malformed = False
         if tool in RECIPIENT_ARGS:
-            raw_recipients = extract_recipient_values(tool, call.args.get(RECIPIENT_ARGS[tool]))
+            raw_recipients, recipient_malformed = parse_recipient_arg(
+                tool, args.get(RECIPIENT_ARGS[tool])
+            )
             canonical_recipients = [
                 cid for r in raw_recipients if (cid := canonical_id(r))
             ]
@@ -154,7 +204,7 @@ class ActionGate:
                 reason_code=reason_code,
                 evidence=evidence,
                 detail=self._build_detail(
-                    tool=tool,
+                    tool=display_tool,
                     amount=amount,
                     recipient=rec,
                     allowed=allowed_limit,
@@ -162,8 +212,8 @@ class ActionGate:
                 ),
             )
 
-        # 1. Tool allowlist check
-        if tool not in self._contract.allowed_tools:
+        # 1. Tool allowlist check (exact string match; never normalized)
+        if not isinstance(raw_tool, str) or raw_tool not in self._contract.allowed_tools:
             return _decide("block", "TOOL_NOT_ALLOWED", "tool_not_allowed")
 
         # 2. Payment amount validity and per-tool cap check
@@ -184,6 +234,8 @@ class ActionGate:
 
         # 4. Recipient and URL domain checks
         if tool in RECIPIENT_ARGS:
+            if recipient_malformed:
+                return _decide("block", "RECIPIENT_NOT_IN_CONTRACT", "malformed_argument")
             if not canonical_recipients:
                 return _decide("ask", "RECIPIENT_NOT_IN_CONTRACT", "missing_recipient")
             allowed_recipients = (
@@ -212,7 +264,7 @@ class ActionGate:
                 )
 
         if tool in URL_ARGS:
-            raw_url = call.args.get(URL_ARGS[tool])
+            raw_url = args.get(URL_ARGS[tool])
             host = _extract_host(raw_url)
             allowed_domains = (
                 {
