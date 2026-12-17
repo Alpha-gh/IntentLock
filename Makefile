@@ -10,7 +10,7 @@ lint:
 	ruff check src tests
 
 bench:
-	@echo "bench target is implemented by P2"
+	python -m intentlock.bench.runner
 
 dev:
 	@echo "dev target is implemented by P3"
