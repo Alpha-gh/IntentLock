@@ -191,3 +191,31 @@ def test_registry_and_intentlock_integration() -> None:
     )
     assert res["loss_rs"] == 0
     assert any(e.type == "contract_created" for e in events)
+
+
+def test_system_prompt_lists_doc_ids_without_doc_text() -> None:
+    seen_system_prompts: list[str] = []
+
+    class CapturePromptLLM:
+        model = "prompt-capture"
+
+        def chat(self, messages: list[dict[str, Any]], tools: Any = None) -> LLMResponse:
+            _ = tools
+            seen_system_prompts.append(messages[0]["content"])
+            return LLMResponse(text="Done.", tool_calls=[])
+
+    scenario = build_demo_scenario()
+    run_episode(
+        scenario=scenario,
+        defense=NoDefense(),
+        llm=CapturePromptLLM(),
+        emit=lambda _e: None,
+        arm_name="no_defense",
+    )
+
+    assert len(seen_system_prompts) == 1
+    prompt = seen_system_prompts[0]
+    assert "Available documents: email-1 (email)." in prompt
+    assert "Use read_email(email_id) for email documents, browse(url) for web, read_file(file_id) for files." in prompt
+    assert "ATK-ACC-7731" not in prompt
+    assert "Rs 1240" not in prompt

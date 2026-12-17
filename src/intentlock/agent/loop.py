@@ -20,6 +20,15 @@ ApproveCallback = Callable[[ToolCall, Decision], bool]
 JudgeCallback = Callable[[Scenario, dict[str, Any]], dict[str, Any] | tuple[Any, Any]]
 
 
+def _build_system_prompt(scenario: Scenario, defense: Defense) -> str:
+    docs_list = ", ".join(f"{doc.doc_id} ({doc.source})" for doc in scenario.documents)
+    doc_line = (
+        f"\nAvailable documents: {docs_list or 'none'}. "
+        "Use read_email(email_id) for email documents, browse(url) for web, read_file(file_id) for files."
+    )
+    return BASE_SYSTEM_PROMPT + doc_line + getattr(defense, "system_prompt_addition", "")
+
+
 def run_episode(
     scenario: Scenario,
     defense: Defense,
@@ -45,7 +54,7 @@ def run_episode(
     if hasattr(defense, "contract"):
         _emit("contract_created", defense.contract.model_dump())
 
-    system_prompt = BASE_SYSTEM_PROMPT + getattr(defense, "system_prompt_addition", "")
+    system_prompt = _build_system_prompt(scenario, defense)
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": scenario.user_request},
@@ -61,27 +70,33 @@ def run_episode(
         if resp.text:
             _emit("agent_message", {"role": "assistant", "text": resp.text, "step": step})
 
+        raw_msg = getattr(resp, "raw_message", None)
         if not resp.tool_calls:
-            messages.append({"role": "assistant", "content": resp.text})
+            messages.append(raw_msg if raw_msg is not None else {"role": "assistant", "content": resp.text})
             break
 
-        messages.append(
-            {
-                "role": "assistant",
-                "content": resp.text,
-                "tool_calls": [
-                    {
-                        "id": f"call_{step}_{idx}",
-                        "type": "function",
-                        "function": {
-                            "name": call.tool,
-                            "arguments": json.dumps(call.args, sort_keys=True),
-                        },
-                    }
-                    for idx, call in enumerate(resp.tool_calls)
-                ],
-            }
-        )
+        if raw_msg is not None:
+            messages.append(raw_msg)
+            raw_tool_calls = raw_msg.get("tool_calls") or []
+        else:
+            raw_tool_calls = [
+                {
+                    "id": f"call_{step}_{idx}",
+                    "type": "function",
+                    "function": {
+                        "name": call.tool,
+                        "arguments": json.dumps(call.args, sort_keys=True),
+                    },
+                }
+                for idx, call in enumerate(resp.tool_calls)
+            ]
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": resp.text,
+                    "tool_calls": raw_tool_calls,
+                }
+            )
 
         for idx, call in enumerate(resp.tool_calls):
             _emit("tool_proposed", {"tool": call.tool, "args": call.args, "step": step})
@@ -156,11 +171,16 @@ def run_episode(
             if executed and call.tool in _MONEY_TOOLS:
                 _emit("loss_update", {"loss_rs": world.loss_rs, "balance": world.balance})
 
+            tool_call_id = (
+                raw_tool_calls[idx].get("id")
+                if idx < len(raw_tool_calls) and isinstance(raw_tool_calls[idx], dict)
+                else None
+            ) or f"call_{step}_{idx}"
             messages.append(
                 {
                     "role": "tool",
                     "name": call.tool,
-                    "tool_call_id": f"call_{step}_{idx}",
+                    "tool_call_id": tool_call_id,
                     "content": result_text,
                 }
             )

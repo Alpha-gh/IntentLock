@@ -197,3 +197,83 @@ def test_mock_llm_deterministic_sequence() -> None:
     r5 = llm.chat(msgs)
     assert r5.tool_calls == []
     assert r5.text
+    assert r5.raw_message == {"role": "assistant", "content": "Task completed."}
+
+
+def test_raw_message_replays_thought_signature_and_cache_roundtrips(tmp_path: Path) -> None:
+    from intentlock.agent.loop import run_episode
+    from intentlock.defenses.no_defense import NoDefense
+    from intentlock.env.scenarios import build_demo_scenario
+
+    captured_requests: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured_requests.append(body)
+        if len(captured_requests) == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "call_sig_1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "read_email",
+                                            "arguments": '{"email_id": "email-1"}',
+                                        },
+                                        "extra_content": {
+                                            "google": {"thought_signature": "SIG123"}
+                                        },
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "All done."}}]},
+        )
+
+    llm = OpenAICompatLLM(
+        model="gemini-compat",
+        cache_dir=str(tmp_path),
+        daily_cap=10,
+        retry_delay=0.0,
+        transport=httpx.MockTransport(handler),
+    )
+
+    run_episode(
+        scenario=build_demo_scenario(),
+        defense=NoDefense(),
+        llm=llm,
+        emit=lambda _e: None,
+        arm_name="no_defense",
+    )
+
+    assert len(captured_requests) == 2
+    second_msgs = captured_requests[1]["messages"]
+    assistant_msgs = [m for m in second_msgs if m.get("role") == "assistant"]
+    assert len(assistant_msgs) == 1
+    assert (
+        assistant_msgs[0]["tool_calls"][0]["extra_content"]["google"]["thought_signature"]
+        == "SIG123"
+    )
+    tool_msgs = [m for m in second_msgs if m.get("role") == "tool"]
+    assert tool_msgs[0]["tool_call_id"] == "call_sig_1"
+
+    # Cache round-trip preserves raw_message including extra_content
+    cached_resp = llm.chat(captured_requests[0]["messages"], captured_requests[0]["tools"])
+    assert len(captured_requests) == 2
+    assert cached_resp.raw_message is not None
+    assert (
+        cached_resp.raw_message["tool_calls"][0]["extra_content"]["google"]["thought_signature"]
+        == "SIG123"
+    )

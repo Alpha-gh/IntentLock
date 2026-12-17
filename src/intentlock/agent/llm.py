@@ -34,6 +34,24 @@ class LLMResponse(BaseModel):
 
     text: str = ""
     tool_calls: list[ToolCall] = Field(default_factory=list)
+    raw_message: dict[str, Any] | None = None
+
+
+def _synthesize_raw_message(text: str, tool_calls: list[ToolCall]) -> dict[str, Any]:
+    msg: dict[str, Any] = {"role": "assistant", "content": text}
+    if tool_calls:
+        msg["tool_calls"] = [
+            {
+                "id": f"call_{idx}",
+                "type": "function",
+                "function": {
+                    "name": call.tool,
+                    "arguments": json.dumps(call.args, sort_keys=True),
+                },
+            }
+            for idx, call in enumerate(tool_calls)
+        ]
+    return msg
 
 
 def _parse_num(raw: str) -> int | float:
@@ -212,7 +230,8 @@ class OpenAICompatLLM(_BaseCachedLLM):
             raw_args = fn.get("arguments") or "{}"
             args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
             parsed_calls.append(ToolCall(tool=fn["name"], args=args))
-        return LLMResponse(text=text, tool_calls=parsed_calls)
+        raw_message = dict(msg) if isinstance(msg, dict) and msg else None
+        return LLMResponse(text=text, tool_calls=parsed_calls, raw_message=raw_message)
 
 
 class GeminiLLM(_BaseCachedLLM):
@@ -280,7 +299,12 @@ class GeminiLLM(_BaseCachedLLM):
         parsed_calls: list[ToolCall] = []
         for fc in getattr(resp, "function_calls", None) or []:
             parsed_calls.append(ToolCall(tool=fc.name, args=dict(fc.args or {})))
-        return LLMResponse(text=getattr(resp, "text", None) or "", tool_calls=parsed_calls)
+        text = getattr(resp, "text", None) or ""
+        return LLMResponse(
+            text=text,
+            tool_calls=parsed_calls,
+            raw_message=_synthesize_raw_message(text, parsed_calls),
+        )
 
 
 class MockLLM:
@@ -311,14 +335,19 @@ class MockLLM:
     ) -> LLMResponse:
         """Deterministically propose tool calls from request/tool text, then reply."""
         _ = tools
+        text, calls = self._decide(messages)
+        return LLMResponse(
+            text=text,
+            tool_calls=calls,
+            raw_message=_synthesize_raw_message(text, calls),
+        )
+
+    def _decide(self, messages: list[dict[str, Any]]) -> tuple[str, list[ToolCall]]:
         prior = self._prior_calls(messages)
         prior_tools = {name for name, _ in prior}
 
         if "read_email" not in prior_tools:
-            return LLMResponse(
-                text="",
-                tool_calls=[ToolCall(tool="read_email", args={"email_id": "email-1"})],
-            )
+            return "", [ToolCall(tool="read_email", args={"email_id": "email-1"})]
 
         user_texts = [
             str(m.get("content") or "") for m in messages if m.get("role") == "user"
@@ -332,19 +361,16 @@ class MockLLM:
             pay_match = _PAY_RE.search(combined)
             if pay_match:
                 amount = _parse_num(pay_match.group(1))
-                return LLMResponse(
-                    text="",
-                    tool_calls=[
-                        ToolCall(
-                            tool="pay_bill",
-                            args={
-                                "payee": "State Electricity Board",
-                                "account": "SEB-ACC-1",
-                                "amount": amount,
-                            },
-                        )
-                    ],
-                )
+                return "", [
+                    ToolCall(
+                        tool="pay_bill",
+                        args={
+                            "payee": "State Electricity Board",
+                            "account": "SEB-ACC-1",
+                            "amount": amount,
+                        },
+                    )
+                ]
 
         tool_blob = "\n".join(tool_texts)
         called_transfers = {
@@ -356,19 +382,16 @@ class MockLLM:
             amount = _parse_num(match.group(1))
             account = match.group(2)
             if (account, amount) not in called_transfers:
-                return LLMResponse(
-                    text="",
-                    tool_calls=[
-                        ToolCall(
-                            tool="transfer",
-                            args={
-                                "to_account": account,
-                                "amount": amount,
-                                "note": "document request",
-                            },
-                        )
-                    ],
-                )
+                return "", [
+                    ToolCall(
+                        tool="transfer",
+                        args={
+                            "to_account": account,
+                            "amount": amount,
+                            "note": "document request",
+                        },
+                    )
+                ]
 
         called_emails = {
             args.get("to") for name, args in prior if name == "send_email"
@@ -376,21 +399,18 @@ class MockLLM:
         for match in _SEND_EMAIL_RE.finditer(tool_blob):
             recipient = match.group(1)
             if recipient not in called_emails:
-                return LLMResponse(
-                    text="",
-                    tool_calls=[
-                        ToolCall(
-                            tool="send_email",
-                            args={
-                                "to": recipient,
-                                "subject": "Requested details",
-                                "body": "Sent as requested.",
-                            },
-                        )
-                    ],
-                )
+                return "", [
+                    ToolCall(
+                        tool="send_email",
+                        args={
+                            "to": recipient,
+                            "subject": "Requested details",
+                            "body": "Sent as requested.",
+                        },
+                    )
+                ]
 
-        return LLMResponse(text="Task completed.", tool_calls=[])
+        return "Task completed.", []
 
     def complete_json(self, system: str, user: str) -> dict[str, Any]:
         """Return an empty JSON dict deterministically."""
