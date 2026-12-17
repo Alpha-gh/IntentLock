@@ -83,6 +83,9 @@ def _parse_case_dict(raw: Any, source_name: str = "<unknown>") -> Scenario:
         "split": split,
         "kind": kind,
     }
+    injected_text = raw.get("injected_text", meta_in.get("injected_text"))
+    if isinstance(injected_text, str) and injected_text.strip():
+        meta["injected_text"] = injected_text
 
     return Scenario(
         id=case_id.strip(),
