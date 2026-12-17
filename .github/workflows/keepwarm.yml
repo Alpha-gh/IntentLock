@@ -1,0 +1,20 @@
+name: Keepwarm
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+jobs:
+  keepwarm:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping health endpoint
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+        run: |
+          if [ -z "$APP_URL" ]; then
+            echo "APP_URL repository variable is empty; skipping keepwarm ping."
+            exit 0
+          fi
+          curl -fsS "${APP_URL%/}/api/health"

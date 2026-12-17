@@ -1,0 +1,47 @@
+name: Post-Deploy Smoke Check
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check APP_URL configuration
+        id: check_url
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+        run: |
+          if [ -z "$APP_URL" ]; then
+            echo "APP_URL repository variable is empty; skipping post-deploy smoke test."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Wait for Render deployment
+        if: steps.check_url.outputs.skip != 'true'
+        run: sleep 60
+
+      - name: Checkout repository
+        if: steps.check_url.outputs.skip != 'true'
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        if: steps.check_url.outputs.skip != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install httpx
+        if: steps.check_url.outputs.skip != 'true'
+        run: pip install --no-cache-dir httpx
+
+      - name: Run smoke script
+        if: steps.check_url.outputs.skip != 'true'
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+        run: python scripts/smoke.py "$APP_URL"
