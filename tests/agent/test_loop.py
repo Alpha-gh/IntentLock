@@ -176,10 +176,8 @@ def test_registry_and_intentlock_integration() -> None:
     il = make_defense("intentlock")
     assert il.name == "intentlock"
 
-    with pytest.raises(NotImplementedError):
-        make_defense("prompt_only")
-    with pytest.raises(NotImplementedError):
-        make_defense("detector_only")
+    with pytest.raises(ValueError):
+        make_defense("unknown_arm")
 
     events: list[Event] = []
     res = run_episode(
