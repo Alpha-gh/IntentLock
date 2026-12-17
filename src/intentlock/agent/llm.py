@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -70,6 +71,23 @@ def _parse_json_object(raw_text: str) -> dict[str, Any]:
     except json.JSONDecodeError:
         return {}
     return parsed if isinstance(parsed, dict) else {}
+
+
+def _retry_wait_seconds(exc: Exception, attempt: int, base_delay: float) -> float:
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
+        raw_after = exc.response.headers.get("Retry-After")
+        if raw_after is not None:
+            try:
+                return min(30.0, max(0.0, float(raw_after.strip())))
+            except ValueError:
+                pass
+    return base_delay * (2**attempt)
+
+
+def _format_retry_reason(exc: Exception) -> str:
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
+        return f"HTTP {exc.response.status_code}"
+    return f"HTTP {type(exc).__name__}"
 
 
 class _BaseCachedLLM:
@@ -151,7 +169,7 @@ class _BaseCachedLLM:
         self._increment_daily_count()
 
         last_exc: Exception | None = None
-        for attempt in range(4):
+        for attempt in range(3):
             try:
                 response = self._call_remote(messages, tools)
                 self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -161,8 +179,15 @@ class _BaseCachedLLM:
                 raise
             except Exception as exc:  # noqa: BLE001 - retry transient provider/network failures
                 last_exc = exc
-                if attempt < 3 and self.retry_delay > 0:
-                    time.sleep(self.retry_delay * (2**attempt))
+                if attempt < 2:
+                    wait_s = _retry_wait_seconds(exc, attempt, self.retry_delay)
+                    reason = _format_retry_reason(exc)
+                    print(
+                        f"retry {attempt + 1}/3 after {wait_s:g}s: {reason}",
+                        file=sys.stderr,
+                    )
+                    if wait_s > 0:
+                        time.sleep(wait_s)
 
         assert last_exc is not None
         raise last_exc
@@ -187,6 +212,7 @@ class OpenAICompatLLM(_BaseCachedLLM):
         cache_dir: str = ".cache/llm",
         daily_cap: int = 500,
         retry_delay: float = 0.5,
+        timeout_s: float | None = None,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         super().__init__(
@@ -197,6 +223,11 @@ class OpenAICompatLLM(_BaseCachedLLM):
         )
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
+        if timeout_s is None:
+            raw_timeout = os.environ.get("LLM_TIMEOUT_S", "120").strip() or "120"
+            self.timeout_s = float(raw_timeout)
+        else:
+            self.timeout_s = float(timeout_s)
         self._transport = transport
 
     def _call_remote(
@@ -216,7 +247,7 @@ class OpenAICompatLLM(_BaseCachedLLM):
             body["tools"] = tools
 
         url = f"{self.base_url}/chat/completions"
-        with httpx.Client(timeout=30.0, transport=self._transport) as client:
+        with httpx.Client(timeout=self.timeout_s, transport=self._transport) as client:
             resp = client.post(url, headers=headers, json=body)
             resp.raise_for_status()
             data = resp.json()
@@ -427,6 +458,8 @@ def get_llm() -> OpenAICompatLLM | GeminiLLM | MockLLM:
     cache_dir = os.environ.get("CACHE_DIR", ".cache/llm").strip() or ".cache/llm"
     cap_raw = os.environ.get("DAILY_LLM_CALL_CAP", "500").strip() or "500"
     daily_cap = int(cap_raw)
+    timeout_raw = os.environ.get("LLM_TIMEOUT_S", "120").strip() or "120"
+    timeout_s = float(timeout_raw)
 
     if provider == "mock":
         return MockLLM(model=model or "mock")
@@ -437,6 +470,7 @@ def get_llm() -> OpenAICompatLLM | GeminiLLM | MockLLM:
             base_url=base_url or "https://api.openai.com/v1",
             cache_dir=cache_dir,
             daily_cap=daily_cap,
+            timeout_s=timeout_s,
         )
     if provider == "gemini":
         return GeminiLLM(

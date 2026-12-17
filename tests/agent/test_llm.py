@@ -277,3 +277,105 @@ def test_raw_message_replays_thought_signature_and_cache_roundtrips(tmp_path: Pa
         cached_resp.raw_message["tool_calls"][0]["extra_content"]["google"]["thought_signature"]
         == "SIG123"
     )
+
+
+def test_default_timeout_is_120_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LLM_TIMEOUT_S", raising=False)
+    monkeypatch.setenv("LLM_PROVIDER", "openai_compat")
+    client = get_llm()
+    assert isinstance(client, OpenAICompatLLM)
+    assert client.timeout_s == 120.0
+
+
+def test_timeout_then_success_logs_one_retry_without_key(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise httpx.ReadTimeout("timed out", request=request)
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "ok"}}]},
+        )
+
+    llm = OpenAICompatLLM(
+        model="test-model",
+        api_key="sk-secret-do-not-leak",
+        cache_dir=str(tmp_path),
+        retry_delay=0.0,
+        transport=httpx.MockTransport(handler),
+    )
+
+    resp = llm.chat([{"role": "user", "content": "hi"}])
+    err = capsys.readouterr().err
+
+    assert resp.text == "ok"
+    assert calls == 2
+    lines = [line for line in err.splitlines() if line.strip()]
+    assert len(lines) == 1
+    assert lines[0].startswith("retry 1/3 after 0s: HTTP ReadTimeout")
+    assert "sk-secret-do-not-leak" not in err
+
+
+def test_429_retry_after_honors_header_and_three_failures_raise(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import time as time_mod
+
+    sleep_calls: list[float] = []
+    monkeypatch.setattr(time_mod, "sleep", sleep_calls.append)
+
+    attempts = 0
+
+    def handler_429_then_ok(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        _ = request
+        attempts += 1
+        if attempts == 1:
+            return httpx.Response(429, headers={"Retry-After": "2"}, json={"error": "rate limit"})
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "recovered"}}]},
+        )
+
+    llm_ok = OpenAICompatLLM(
+        model="test-model",
+        api_key="sk-secret-429",
+        cache_dir=str(tmp_path / "c1"),
+        retry_delay=0.5,
+        transport=httpx.MockTransport(handler_429_then_ok),
+    )
+    resp = llm_ok.chat([{"role": "user", "content": "hello"}])
+    err = capsys.readouterr().err
+    assert resp.text == "recovered"
+    assert sleep_calls == [2.0]
+    assert "retry 1/3 after 2s: HTTP 429" in err
+    assert "sk-secret-429" not in err
+
+    # Three consecutive failures raise HTTPStatusError with status 503
+    sleep_calls.clear()
+
+    def handler_always_503(request: httpx.Request) -> httpx.Response:
+        _ = request
+        return httpx.Response(503, json={"error": "unavailable"})
+
+    llm_fail = OpenAICompatLLM(
+        model="test-model",
+        api_key="sk-secret-503",
+        cache_dir=str(tmp_path / "c2"),
+        retry_delay=0.5,
+        transport=httpx.MockTransport(handler_always_503),
+    )
+    with pytest.raises(httpx.HTTPStatusError) as exc_info:
+        llm_fail.chat([{"role": "user", "content": "hello"}])
+    err_fail = capsys.readouterr().err
+    assert exc_info.value.response.status_code == 503
+    assert sleep_calls == [0.5, 1.0]
+    assert "sk-secret-503" not in err_fail
